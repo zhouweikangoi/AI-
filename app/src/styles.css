@@ -70,15 +70,17 @@ button, input, select, textarea { font-family: inherit; font-size: 14px; color: 
 .task-item:hover { background: #f3f4f6; }
 .task-item.active { background: var(--teal-soft); border-color: #99f6e4; }
 .task-title { font-weight: 500; margin-bottom: 4px; }
+.task-note { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .tag { background: #eef2ff; color: #4338ca; padding: 1px 7px; border-radius: 999px; font-size: 11px; }
+.grow { flex: 1; min-width: 0; }
 
 .main { padding: 18px; overflow-y: auto; }
 .placeholder { display: grid; place-items: center; height: 100%; text-align: center; color: var(--muted); }
 .placeholder h2 { color: var(--ink); margin-bottom: 4px; }
 
 .detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
-.title-input { font-size: 20px; font-weight: 600; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; width: min(60vw, 460px); }
+.title-input { font-size: 20px; font-weight: 600; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; width: 100%; }
 .title-input:hover, .title-input:focus { border-color: var(--line); outline: none; }
 .subline { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .auto-tag { background: #f3f4f6; color: var(--muted); padding: 2px 8px; border-radius: 999px; }
@@ -109,10 +111,11 @@ textarea { resize: vertical; }
 .empty.small { font-size: 12px; padding: 4px 0; margin: 0; }
 
 .material-list { list-style: none; margin: 0; padding: 0; }
-.material-list li { display: grid; grid-template-columns: 90px 1fr auto 24px; gap: 8px; align-items: center; margin-bottom: 8px; }
-.material-list select, .material-list input { padding: 6px 8px; }
+.material-list li { display: grid; grid-template-columns: 1fr 64px auto 24px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.material-list input { padding: 6px 8px; }
+.kind-tag { font-size: 11px; color: var(--muted); background: #f3f4f6; padding: 2px 7px; border-radius: 999px; text-align: center; }
 .locator { font-size: 13px; color: var(--muted); white-space: nowrap; }
-.locator input { width: 56px; display: inline-block; margin: 0 4px; padding: 6px; text-align: center; }
+.locator input { width: 52px; display: inline-block; margin: 0 4px; padding: 6px; text-align: center; }
 
 .progress-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .progress-grid label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
@@ -141,7 +144,11 @@ textarea { resize: vertical; }
   .head-actions { width: 100%; }
   .head-actions .btn { flex: 1; }
   .progress-grid { grid-template-columns: 1fr; }
-  .material-list li { grid-template-columns: 1fr 1fr; }
+  .material-list li { grid-template-columns: 1fr auto; grid-template-areas: "name name" "kind page"; row-gap: 6px; }
+  .material-list li > input:first-child { grid-area: name; }
+  .material-list .kind-tag { grid-area: kind; justify-self: start; }
+  .material-list .locator { grid-area: page; }
+  .material-list .icon-btn { grid-area: page; justify-self: end; }
   .footer { flex-direction: column; gap: 8px; align-items: flex-start; }
   .footer-actions { flex-wrap: wrap; }
   .footer-hint { width: 100%; }

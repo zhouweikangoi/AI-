@@ -1,4 +1,4 @@
-import type { ContinuityCard, Task } from './types'
+import type { Task } from './types'
 
 export interface ConflictItem {
   taskId: string
@@ -15,8 +15,8 @@ export interface MergeResult {
 }
 
 const FIELD_LABEL: Record<string, string> = {
-  title: '任务名', description: '描述', scenario: '场景', deadline: '截止',
-  materials: '材料清单', questions: '疑问', nextSteps: '下一步', progress: '进度快照',
+  title: '任务名', description: '描述',
+  materials: '材料', questions: '疑问', nextSteps: '下一步', progress: '进度快照',
 }
 
 function changed(a: unknown, b: unknown): boolean {
@@ -49,7 +49,7 @@ export function mergeTasks(base: Task[], local: Task[], remote: Task[]): MergeRe
     // 两端都有：逐字段三方合并
     const merged: Task = { ...l }
     const fields: (keyof Task)[] = [
-      'title', 'description', 'scenario', 'deadline',
+      'title', 'description',
       'materials', 'questions', 'nextSteps', 'progress',
     ]
     for (const f of fields) {
@@ -79,8 +79,4 @@ export function mergeTasks(base: Task[], local: Task[], remote: Task[]): MergeRe
   }
 
   return { tasks, conflicts, acceptedRemote }
-}
-
-export function cardSummary(card: ContinuityCard): string {
-  return `${card.task.title} · ${card.task.materials.length} 份材料`
 }

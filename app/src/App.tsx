@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ContinuityCard, DeviceKind, Progress, Task } from './types'
-import { DEVICE_LABEL, SCENE_LABEL, emptyProgress, newTask } from './types'
+import type { DeviceKind, Progress, Task } from './types'
+import { DEVICE_LABEL, emptyProgress, inferMaterialKind, newTask } from './types'
 import { deleteTask, listTasks, putTask } from './db'
-import { buildCard, downloadCard, readCardFile } from './card'
 import { mergeTasks, type ConflictItem } from './merge'
 import {
   loadBase, loadPairing, loadRevision, saveBase, savePairing, saveRevision,
@@ -29,7 +28,6 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine)
   const [lastSync, setLastSync] = useState<string>('')
   const [busy, setBusy] = useState(false)
-  const fileRef = useRef<HTMLInputElement>(null)
   const syncLock = useRef(false)
 
   const refresh = useCallback(async () => {
@@ -87,7 +85,6 @@ export default function App() {
         setSyncStatus('idle')
         await refresh()
       } else {
-        // 两端都改：三方合并
         const result = mergeTasks(base, local, remote.tasks)
         for (const t of result.tasks) await putTask(t)
         const mergedIds = new Set(result.tasks.map((t) => t.id))
@@ -112,7 +109,6 @@ export default function App() {
     }
   }, [refresh])
 
-  // 配对后启动定时同步，并在本地数据变化时立即触发
   useEffect(() => {
     if (!pairing) { setSyncStatus('off'); return }
     void doSync(pairing)
@@ -123,7 +119,11 @@ export default function App() {
   const selected = tasks.find((t) => t.id === selectedId) ?? null
 
   const mutate = async (next: Task) => {
-    const withStamp = { ...next, updatedAt: new Date().toISOString() }
+    const withStamp = {
+      ...next,
+      updatedAt: new Date().toISOString(),
+      progress: { ...next.progress, lastDevice: device, updatedAt: new Date().toISOString() },
+    }
     await putTask(withStamp)
     setTasks((prev) => prev.map((t) => (t.id === withStamp.id ? withStamp : t)))
   }
@@ -132,12 +132,11 @@ export default function App() {
     const t = newTask({
       title: '新学习任务',
       description: '',
-      progress: { ...emptyProgress(), lastDevice: device },
+      progress: emptyProgress(device),
     })
     await putTask(t)
     await refresh()
     setSelectedId(t.id)
-    setNotice({ kind: 'ok', text: '已创建任务卡' })
   }
 
   const handleDelete = async (id: string) => {
@@ -152,7 +151,7 @@ export default function App() {
       const p = await syncApi.create()
       savePairing(p); setPairing(p)
       saveBase([]); saveRevision(0); setConflicts([])
-      setNotice({ kind: 'ok', text: `接续码 ${p.code} 已创建，其他设备输入它即可接续` })
+      setNotice({ kind: 'ok', text: `接续码 ${p.code} 已生成，在其他设备输入它即可自动接续` })
     } catch (e) {
       setNotice({ kind: 'err', text: e instanceof Error ? e.message : '创建失败' })
     } finally { setBusy(false) }
@@ -166,7 +165,7 @@ export default function App() {
       const p = await syncApi.join(code)
       savePairing(p); setPairing(p)
       saveBase(await listTasks()); saveRevision(0); setConflicts([])
-      setNotice({ kind: 'ok', text: `已加入接续码 ${code}，任务正在同步` })
+      setNotice({ kind: 'ok', text: `已加入，任务正在同步` })
     } catch (e) {
       setNotice({ kind: 'err', text: e instanceof Error ? e.message : '加入失败' })
     } finally { setBusy(false) }
@@ -175,26 +174,6 @@ export default function App() {
   const handleUnpair = () => {
     savePairing(null); setPairing(null); setConflicts([]); setSyncStatus('off')
     setNotice({ kind: 'ok', text: '已退出接续，任务仍保存在本机' })
-  }
-
-  // 手动导出导入保留为离线兜底通道（非主路径）
-  const handleExport = () => {
-    if (!selected) return
-    downloadCard(buildCard(selected))
-    setNotice({ kind: 'ok', text: '已导出备份文件' })
-  }
-  const handleImport = async (file: File | undefined) => {
-    if (!file) return
-    try {
-      const card: ContinuityCard = await readCardFile(file)
-      const incoming = { ...card.task, updatedAt: new Date().toISOString() }
-      await putTask(incoming); await refresh(); setSelectedId(incoming.id)
-      setNotice({ kind: 'ok', text: `已导入：${incoming.title}` })
-    } catch (e) {
-      setNotice({ kind: 'err', text: `导入失败：${e instanceof Error ? e.message : '未知错误'}` })
-    } finally {
-      if (fileRef.current) fileRef.current.value = ''
-    }
   }
 
   const updateProgress = async (patch: Partial<Progress>) => {
@@ -209,12 +188,13 @@ export default function App() {
           <span className="brand-mark">接</span>
           <div>
             <h1>学习接续助手</h1>
-            <p>任务不断线 · 断网可用 · 换端自动接续</p>
+            <p>换设备继续做，不用重新找</p>
           </div>
         </div>
         <div className="header-right">
-          <span className={`net-chip ${online ? 'on' : 'off'}`}>{online ? '● 在线' : '○ 离线（本地继续）'}</span>
-          <div className="device-chip">{DEVICE_LABEL[device]}视图</div>
+          <span className={`net-chip ${online ? 'on' : 'off'}`}>
+            {online ? '● 在线' : '○ 离线中，本地照用'}
+          </span>
         </div>
       </header>
 
@@ -223,9 +203,9 @@ export default function App() {
       <section className="syncbar">
         {!pairing ? (
           <div className="pair-row">
-            <span className="pair-title">接续未开启 · 当前仅存本机</span>
+            <span className="pair-title">开启接续后，任务会在你的设备间自动同步</span>
             <button className="btn primary small" onClick={() => void handlePairCreate()} disabled={busy}>开启接续</button>
-            <span className="pair-or">或输入已有接续码</span>
+            <span className="pair-or">已有接续码？</span>
             <input
               className="code-input" inputMode="numeric" maxLength={6} placeholder="6 位数字"
               value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
@@ -237,15 +217,15 @@ export default function App() {
             <span className="pair-title">接续码 <b>{pairing.code}</b></span>
             <button className="btn small" onClick={() => void navigator.clipboard?.writeText(pairing.code)}>复制</button>
             <span className={`sync-state ${syncStatus}`}>{syncLabel(syncStatus)}{lastSync ? ` · ${lastSync}` : ''}</span>
-            <span className="pair-hint">在其他设备输入此码，任务自动同步</span>
-            <button className="btn small danger" onClick={handleUnpair}>退出接续</button>
+            <span className="pair-hint">在其他设备输入此码即可接续</span>
+            <button className="btn small danger" onClick={handleUnpair}>退出</button>
           </div>
         )}
       </section>
 
       {conflicts.length > 0 && (
         <section className="conflict-bar">
-          <div className="conflict-head">检测到 {conflicts.length} 处两端同时修改，已保留本机版本：</div>
+          <div className="conflict-head">两台设备改了同一处，已保留本机版本：</div>
           <ul>
             {conflicts.slice(0, 4).map((c, i) => (
               <li key={i}>{c.taskTitle} · {c.field}</li>
@@ -258,7 +238,7 @@ export default function App() {
       <div className="layout">
         <aside className="panel sidebar">
           <div className="panel-head">
-            <span>任务卡</span>
+            <span>我的任务</span>
             <button className="btn small primary" onClick={() => void handleCreate()}>＋ 新建</button>
           </div>
           {tasks.length === 0 && <p className="empty">还没有任务。点「＋ 新建」开始。</p>}
@@ -270,10 +250,7 @@ export default function App() {
                 onClick={() => setSelectedId(t.id)}
               >
                 <div className="task-title">{t.title}</div>
-                <div className="task-meta">
-                  <span className="tag">{t.scenario}</span>
-                  <span>{SCENE_LABEL[t.progress.lastScene]} · {DEVICE_LABEL[t.progress.lastDevice]}</span>
-                </div>
+                {t.progress.note && <div className="task-note">{t.progress.note}</div>}
               </li>
             ))}
           </ul>
@@ -282,15 +259,14 @@ export default function App() {
         <main className="panel main">
           {!selected ? (
             <div className="placeholder">
-              <h2>选一个任务开始</h2>
-              <p>左侧新建或选择任务卡，进度会自动保存在本机并同步到其他设备。</p>
+              <h2>选一个任务</h2>
+              <p>左边新建或选择一个任务继续。</p>
             </div>
           ) : (
             <TaskDetail
               task={selected}
-              onSave={(next) => { void mutate(next); setNotice({ kind: 'ok', text: '已保存' }) }}
+              onSave={(next) => { void mutate(next) }}
               onProgress={updateProgress}
-              onExport={handleExport}
               onDelete={() => void handleDelete(selected.id)}
             />
           )}
@@ -298,12 +274,10 @@ export default function App() {
       </div>
 
       <footer className="footer">
-        <input ref={fileRef} type="file" accept="application/json,.json" hidden
-          onChange={(e) => void handleImport(e.target.files?.[0])} />
-        <span className="footer-hint">离线备份通道：导出 / 导入 JSON 文件（非主接续方式）</span>
-        <button className="btn small" onClick={handleExport} disabled={!selected}>导出备份</button>
-        <button className="btn small" onClick={() => fileRef.current?.click()}>导入备份</button>
-        <span className="offline-badge">● 本地存储 · 离线可用</span>
+        <span className="footer-hint">
+          任务保存在本机，联网时自动同步到其他设备；断网也能正常记录。
+        </span>
+        <span className="offline-badge">● 离线可用</span>
       </footer>
     </div>
   )
@@ -317,12 +291,11 @@ function syncLabel(s: SyncStatus): string {
 }
 
 function TaskDetail({
-  task, onSave, onProgress, onExport, onDelete,
+  task, onSave, onProgress, onDelete,
 }: {
   task: Task
   onSave: (t: Task) => void
   onProgress: (p: Partial<Progress>) => void
-  onExport: () => void
   onDelete: () => void
 }) {
   const [draft, setDraft] = useState<Task>(task)
@@ -331,27 +304,30 @@ function TaskDetail({
 
   const set = <K extends keyof Task>(key: K, value: Task[K]) => setDraft((d) => ({ ...d, [key]: value }))
 
+  const addMaterial = () => {
+    const m = { id: crypto.randomUUID(), kind: 'note' as const, name: '', locator: { page: 1 }, fingerprint: '' }
+    set('materials', [...draft.materials, m])
+  }
+
   return (
     <div className="detail">
       <div className="detail-head">
-        <div>
+        <div className="grow">
           <input
             className="title-input"
             value={draft.title}
             onChange={(e) => set('title', e.target.value)}
             onBlur={() => onSave(draft)}
             aria-label="任务名称"
+            placeholder="任务名"
           />
           <div className="subline">
-            <span className="auto-tag">场景 {SCENE_LABEL[task.progress.lastScene]}</span>
-            <span className="auto-tag">设备 {DEVICE_LABEL[task.progress.lastDevice]}</span>
-            <span className="stamp">更新于 {new Date(task.updatedAt).toLocaleString('zh-CN')}</span>
+            <span className="stamp">
+              {DEVICE_LABEL[task.progress.lastDevice]}上改的 · {new Date(task.updatedAt).toLocaleString('zh-CN')}
+            </span>
           </div>
         </div>
-        <div className="head-actions">
-          <button className="btn primary" onClick={onExport}>导出备份</button>
-          <button className="btn danger" onClick={onDelete}>删除</button>
-        </div>
+        <button className="btn danger" onClick={onDelete}>删除任务</button>
       </div>
 
       <section className="block">
@@ -360,49 +336,34 @@ function TaskDetail({
           value={draft.description}
           onChange={(e) => set('description', e.target.value)}
           onBlur={() => onSave(draft)}
-          placeholder="简单写一句，方便想起这项任务是做什么的"
+          placeholder="一句话说清这项任务是做什么的，方便你想起它"
           rows={2}
         />
       </section>
 
       <section className="block">
         <div className="block-head">
-          <label className="block-label">材料清单</label>
-          <button
-            className="btn small"
-            onClick={() => set('materials', [...draft.materials, {
-              id: crypto.randomUUID(), kind: 'note', name: '新材料',
-              locator: { page: 1 }, fingerprint: '',
-            }])}
-          >＋ 加材料</button>
+          <label className="block-label">材料</label>
+          <button className="btn small" onClick={addMaterial}>＋ 加一项</button>
         </div>
-        <p className="hint-line">用于场景：在图书馆/平板上读到第几页，回到宿舍/电脑写报告时能定位到同一处。</p>
-        {draft.materials.length === 0 && <p className="empty small">还没有材料。加一条，记下读到第几页。</p>}
+        {draft.materials.length === 0 && (
+          <p className="empty small">还没有材料。填上名字，系统会按扩展名自动判断类型。</p>
+        )}
         <ul className="material-list">
           {draft.materials.map((m, i) => (
             <li key={m.id}>
-              <select
-                value={m.kind}
-                onChange={(e) => {
-                  const next = [...draft.materials]
-                  next[i] = { ...m, kind: e.target.value as typeof m.kind }
-                  set('materials', next)
-                }}
-                onBlur={() => onSave(draft)}
-              >
-                {(['pdf', 'image', 'audio', 'note'] as const).map((k) => <option key={k} value={k}>{k}</option>)}
-              </select>
               <input
                 value={m.name}
                 onChange={(e) => {
                   const next = [...draft.materials]
-                  next[i] = { ...m, name: e.target.value }
+                  next[i] = { ...m, name: e.target.value, kind: inferMaterialKind(e.target.value) }
                   set('materials', next)
                 }}
                 onBlur={() => onSave(draft)}
-                placeholder="材料名称"
+                placeholder="文件名，如 机器学习导论.pdf"
               />
-              <span className="locator">第
+              <span className="kind-tag">{m.kind}</span>
+              <span className="locator">读到第
                 <input
                   type="number" min={1} value={m.locator.page ?? 1}
                   onChange={(e) => {
@@ -421,22 +382,18 @@ function TaskDetail({
       </section>
 
       <section className="block">
-        <label className="block-label">进度快照</label>
-        <div className="progress-grid">
-          <label className="wide">断点备注
-            <input
-              value={task.progress.note}
-              onChange={(e) => void onProgress({ note: e.target.value })}
-              placeholder="例如：读到第 12 页第三段，有个公式没懂"
-            />
-          </label>
-        </div>
-        <p className="hint-line">场景与设备由系统自动记录，无需手动填写。断点备注是换设备后最有用的信息。</p>
+        <label className="block-label">断点备注</label>
+        <textarea
+          value={task.progress.note}
+          onChange={(e) => void onProgress({ note: e.target.value })}
+          placeholder="上次读到哪、卡在哪个地方、有哪个疑问——换设备后最需要的就是这句"
+          rows={2}
+        />
       </section>
 
       <section className="block">
         <button className="btn small" onClick={() => setShowSteps((v) => !v)}>
-          {showSteps ? '收起' : '帮我理一理'} ›
+          {showSteps ? '收起' : '需要我帮你理一理？'}
         </button>
         {showSteps && (
           <ul className="steps">
@@ -454,9 +411,9 @@ function deriveSteps(task: Task): string[] {
   const steps: string[] = []
   const p = task.progress
   if (p.anchor) steps.push(`打开《${task.materials.find((m) => m.id === p.anchor?.materialId)?.name ?? '主材料'}》，跳到断点位置`)
-  else if (task.materials.length) steps.push(`从《${task.materials[0].name}》开始阅读并标记断点`)
-  else steps.push('先添加本任务要用到的材料')
+  else if (task.materials.length) steps.push(`从《${task.materials[0].name}》开始读，读到哪记到哪`)
+  else steps.push('先把要用到的材料加进来')
   if (task.questions.length) steps.push(`复核 ${task.questions.length} 条待核查疑问`)
-  steps.push('整理本阶段笔记，更新进度快照')
+  steps.push('整理本阶段笔记，更新断点备注')
   return steps.slice(0, 3)
 }
