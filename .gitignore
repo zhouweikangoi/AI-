@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+credentials*.json
+token*.txt
+
+# 数据与模型（大文件不入库）
+*.csv
+*.xlsx
+*.db
+*.sqlite
+*.parquet
+*.pkl
+*.npy
+*.npz
+*.pt
+*.pth
+*.onnx
+*.safetensors
+data/
+datasets/
+models/
+weights/
+
+# 日志与缓存
+*.log
+logs/
+.cache/
+.pytest_cache/
+.mypy_cache/
+
+# IDE / 系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 构建产物
+dist/
+build/
+node_modules/
+*.egg
+
+# 演示媒体（按需用 Git LFS，暂不入库）
+*.mp4
+*.mov
+*.png
+*.jpg
+*.jpeg
