@@ -4,6 +4,7 @@ import { DEVICE_LABEL, emptyProgress, inferMaterialKind, newTask } from './types
 import { deleteFile, deleteTask, fingerprint, getFile, getTask, listTasks, putFile, putTask } from './db'
 import { mergeTasks } from './merge'
 import ConflictPanel from './ConflictPanel'
+import DeviceCompare from './DeviceCompare'
 import {
   applyChoice, conflictId, loadConflicts, mergeConflictList,
   removeConflict, saveConflicts, type PendingConflict,
@@ -48,6 +49,9 @@ export default function App() {
   const [lastSync, setLastSync] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [simulatedOffline, setSimulatedOfflineState] = useState(false)
+  // 视图模式：实际界面 / 三端对照。用 hash 记录，演示时可另开标签页对照。
+  const [view, setView] = useState<'work' | 'compare'>(() =>
+    location.hash.includes('compare') ? 'compare' : 'work')
   const [pending, setPending] = useState(0)
   const [offlineLog, setOfflineLog] = useState<OfflineEvent[]>([])
   const syncLock = useRef(false)
@@ -79,6 +83,11 @@ export default function App() {
     const onResize = () => setDevice(detectDevice())
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
+  }, [])
+  useEffect(() => {
+    const onHash = () => setView(location.hash.includes('compare') ? 'compare' : 'work')
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
   }, [])
   useEffect(() => {
     const on = () => setOnline(true)
@@ -427,6 +436,20 @@ export default function App() {
           </div>
         </div>
         <div className="header-right">
+          <div className="view-switch" role="tablist" aria-label="视图切换">
+            <button
+              className={view === 'work' ? 'vs-btn active' : 'vs-btn'}
+              onClick={() => { location.hash = 'work'; setView('work') }}
+            >
+              实际界面
+            </button>
+            <button
+              className={view === 'compare' ? 'vs-btn active' : 'vs-btn'}
+              onClick={() => { location.hash = 'compare'; setView('compare') }}
+            >
+              三端对照
+            </button>
+          </div>
           <span className={`net-chip ${isOffline ? 'off' : 'on'}`}>
             {isOffline ? '○ 离线中，本地照用' : '● 在线'}
           </span>
@@ -504,7 +527,7 @@ export default function App() {
         onDismiss={() => handleDismissConflict()}
       />
 
-      <div className="layout">
+      <div className={view === 'compare' ? 'layout compare-layout' : 'layout'}>
         <aside className="panel sidebar">
           <div className="panel-head">
             <span>我的任务</span>
@@ -526,7 +549,24 @@ export default function App() {
         </aside>
 
         <main className="panel main">
-          {!selected ? (
+          {view === 'compare' ? (
+            selected ? (
+              <DeviceCompare
+                task={selected}
+                onUseDevice={(kind) => {
+                  // 跳到对应设备的实际界面：改变视口宽度即可触发响应式切换
+                  const w = kind === 'phone' ? 390 : kind === 'tablet' ? 820 : 1440
+                  window.open(`${location.pathname}#work`, '_blank')
+                  setNotice({ kind: 'ok', text: `已在新标签页打开（建议把窗口宽度调成 ${w}px 体验${kind === 'phone' ? '手机' : kind === 'tablet' ? '平板' : '电脑'}视图）` })
+                }}
+              />
+            ) : (
+              <div className="placeholder">
+                <h2>先选一个任务</h2>
+                <p>左边选一个任务，就能看到它在三种设备上的样子。</p>
+              </div>
+            )
+          ) : !selected ? (
             <div className="placeholder">
               <h2>选一个任务</h2>
               <p>左边新建或选择一个任务继续。</p>
