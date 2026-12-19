@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>机器学习导论 第三章 模型评估与选择</title>
+<meta name="author" content="课程讲义">
+<style>
+  @page { size: A4; margin: 22mm 20mm 20mm 20mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #1f2937; font-size: 14px; line-height: 1.85; margin: 0; }
+  .page { page-break-after: always; }
+  .page:last-child { page-break-after: auto; }
+  .cover-tag { font-size: 12px; color: #0f766e; letter-spacing: 2px; margin-bottom: 6px; }
+  h1 { font-size: 26px; margin: 0 0 6px; color: #0f2f2b; }
+  .sub { font-size: 13px; color: #6b7280; margin-bottom: 26px; border-bottom: 2px solid #0f766e; padding-bottom: 12px; }
+  h2 { font-size: 18px; margin: 22px 0 8px; color: #0f766e; }
+  h3 { font-size: 15px; margin: 16px 0 6px; color: #1f2937; }
+  p { margin: 0 0 11px; text-align: justify; }
+  .formula { background: #f0fdfa; border-left: 3px solid #0f766e; padding: 8px 12px; margin: 10px 0 12px; font-family: "Cambria Math", "Times New Roman", serif; font-size: 14.5px; }
+  ul, ol { margin: 6px 0 12px; padding-left: 22px; }
+  li { margin-bottom: 5px; }
+  .note { font-size: 12.5px; color: #6b7280; margin-top: 18px; }
+  .keyword { color: #b45309; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<section class="page">
+  <div class="cover-tag">机器学习导论 · 课程讲义</div>
+  <h1>第三章　模型评估与选择</h1>
+  <div class="sub">学习目标：理解过拟合与欠拟合，掌握常见评估方法与性能度量，能够解释模型比较中的统计检验。</div>
+
+  <h2>3.1　经验误差与过拟合</h2>
+  <p>学习器在训练集上的误差称为训练误差或经验误差，在新样本上的误差称为泛化误差。我们希望得到泛化误差小的学习器，但训练集往往只是真实分布的一个有限采样，因此训练误差小并不必然意味着泛化误差小。</p>
+  <p>当学习器把训练样本自身的特点当作一般规律时，就会出现<span class="keyword">过拟合</span>：训练误差持续下降，而验证误差在某个位置之后开始上升。与之相对，学习能力不足导致连训练集规律都没学到的情形称为欠拟合。</p>
+  <p>过拟合无法被彻底避免，只能通过增加数据、降低模型复杂度、正则化或早停等手段缓解。模型选择的核心问题因此变成：如何在有限样本下，可靠地估计模型的泛化性能。</p>
+  <p>本章讨论的评估方法都围绕同一个原则展开：用于评估的数据不能参与模型训练，否则得到的性能估计会偏乐观。</p>
+</section>
+
+<section class="page">
+  <h2>3.2　评估方法</h2>
+  <p>留出法将数据集直接划分为两个互斥的集合，一个作为训练集，另一个作为测试集。为了减少单次划分带来的偶然性，通常采用分层采样保持类别比例一致，并重复多次随机划分取平均。</p>
+  <p>交叉验证法先把数据集划分为 k 个大小相似的互斥子集，每次用 k-1 个子集训练、剩下的一个子集测试，最终返回 k 次测试结果的均值。k 折交叉验证的评估结果稳定，是实践中最常用的方法之一。</p>
+  <p>自助法每次从数据集中有放回地采样，约三分之一的样本不会出现在采样集中，可以用来做包外估计。自助法在数据集较小时仍有用途，但会改变数据的分布，因此更多用于集成学习中的偏差估计。</p>
+  <div class="formula">调参与最终模型：验证集用于选择超参数，测试集只在模型确定后使用一次。</div>
+  <p>需要特别强调的是，测试集不能在调参阶段被反复查看。如果根据测试集表现来挑选模型，测试集就退化成了验证集，最终报告的泛化误差会系统性偏高。</p>
+</section>
+
+<section class="page">
+  <h2>3.3　性能度量</h2>
+  <p>回归任务最常用的性能度量是均方误差。分类任务则更关心查准率、查全率与 F1 值。查准率表示预测为正的样本中真正为正的比例，查全率表示真正为正的样本中被预测出来的比例，两者往往相互制约。</p>
+  <p>把查准率作为纵轴、查全率作为横轴作图，就得到查准率-查全率曲线。曲线下的面积越大，模型性能越好。另一个常用工具是 ROC 曲线，它用真正例率和假正例率描述不同阈值下的取舍，曲线下面积记为 AUC。</p>
+  <h3>3.3.1　交叉熵损失</h3>
+  <p>对于分类模型，交叉熵损失衡量预测分布与真实标签分布之间的差异。设真实分布为 p、模型预测分布为 q，则交叉熵可以写成对每个类别求和的形式。当预测分布与真实分布完全一致时，交叉熵取得最小值。</p>
+  <div class="formula">H(p, q) = − Σ p(x) · log q(x)</div>
+  <p>交叉熵经常与负对数似然联系在一起，两者在标签为独热向量时等价。与均方误差相比，交叉熵配合 Softmax 输出层时梯度形式更简洁，不容易在预测明显错误时出现梯度消失。</p>
+  <p>理解交叉熵的直观方式是：正确类别的预测概率越高，损失越小；如果模型把全部概率都给了错误的类别，损失会趋向无穷大。因此训练时会持续把正确类别的概率往上推。</p>
+</section>
+
+<section class="page">
+  <h2>3.4　比较检验</h2>
+  <p>直接比较两个学习器在测试集上的平均误差并不够严谨，因为测试集本身的随机性会带来波动，观察到的差异可能来自抽样噪声。统计假设检验帮助我们判断这种差异是否显著。</p>
+  <p>二项检验用于判断单个学习器的错误率是否不超过某个阈值。t 检验则更适合在多次重复实验上比较均值，例如用多次留出法的结果做配对检验。交叉验证 t 检验把 k 折的结果配对，检验两个学习器在每一折上的差值均值是否为零。</p>
+  <p>偏差-方差分解从另一个角度解释泛化误差：偏差刻画模型对真实函数的拟合能力，方差刻画模型对训练集扰动的敏感程度。随着模型复杂度增加，偏差下降、方差上升，泛化误差先降后升，最优复杂度位于两者的平衡点。</p>
+  <h2>3.5　本章小结与习题</h2>
+  <ol>
+    <li>说明为什么不能用测试集来调参，并给出一种正确的做法。</li>
+    <li>写出查准率、查全率与 F1 的定义，并解释 F1 为何是两者的调和平均。</li>
+    <li>用交叉熵损失解释：为什么预测正确类别的概率越低，惩罚越大？</li>
+    <li>结合偏差-方差分解，说明过拟合与欠拟合分别对应哪种误差成分。</li>
+  </ol>
+  <p class="note">本讲义为课程自编示例材料，用于学习接续功能演示。</p>
+</section>
+
+</body>
+</html>

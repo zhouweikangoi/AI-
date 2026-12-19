@@ -1,4 +1,4 @@
-import type { Task } from './types'
+import type { Annotation, Material, MaterialLocator, Task, TranscriptSegment } from './types'
 
 export interface ConflictItem {
   taskId: string
@@ -30,9 +30,181 @@ function changed(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * 批注合并：按 id 取并集，同一条取 updatedAt 更晚的版本（删除墓碑随之传播）。
+ * 批注是「只增不改彼此」的数据，两端分别新增高亮/笔记应当都保留，而不是互相覆盖，
+ * 所以不做整字段冲突裁决。
+ */
+export function mergeAnnotations(
+  local: Annotation[] = [],
+  remote: Annotation[] = [],
+): Annotation[] {
+  const map = new Map<string, Annotation>()
+  for (const a of local) map.set(a.id, a)
+  for (const a of remote) {
+    const cur = map.get(a.id)
+    if (!cur) { map.set(a.id, a); continue }
+    const newer = (a.updatedAt ?? '') > (cur.updatedAt ?? '')
+    if (newer || ((a.updatedAt ?? '') === (cur.updatedAt ?? '') && a.deleted && !cur.deleted)) {
+      map.set(a.id, a)
+    }
+  }
+  return [...map.values()].sort(
+    (x, y) => (x.createdAt ?? '').localeCompare(y.createdAt ?? '') || x.id.localeCompare(y.id),
+  )
+}
+
+/**
+ * 转写段合并：
+ * - 只有一边改过 → 取改过的一边
+ * - 两边都改过 → 按 id 并集：同一句取相对基线改过的一侧（都改过取较新一侧），
+ *   基线里存在而某端删掉的句子删除生效；两端各自新增的句子都保留
+ */
+function mergeTranscript(
+  base: TranscriptSegment[] | undefined,
+  local: TranscriptSegment[] | undefined,
+  remote: TranscriptSegment[] | undefined,
+  preferLocal: boolean,
+): TranscriptSegment[] | undefined {
+  const b = base ?? []
+  const l = local ?? []
+  const r = remote ?? []
+  const lChanged = changed(l, b)
+  const rChanged = changed(r, b)
+  if (lChanged && !rChanged) return l
+  if (!lChanged && rChanged) return r
+  if (!changed(l, r)) return l
+  const bMap = new Map(b.map((s) => [s.id, s]))
+  const lMap = new Map(l.map((s) => [s.id, s]))
+  const rMap = new Map(r.map((s) => [s.id, s]))
+  const ids = new Set([...lMap.keys(), ...rMap.keys()])
+  const out: TranscriptSegment[] = []
+  for (const id of ids) {
+    const bs = bMap.get(id)
+    const ls = lMap.get(id)
+    const rs = rMap.get(id)
+    if (!ls || !rs) {
+      // 只在一边存在：基线里本来就有 → 被另一边删除了；基线里没有 → 这一边新增的
+      if (bs) continue
+      const only = ls ?? rs
+      if (only) out.push(only)
+      continue
+    }
+    if (!changed(ls, rs)) { out.push(ls); continue }
+    const lc = changed(ls, bs)
+    const rc = changed(rs, bs)
+    if (lc && !rc) out.push(ls)
+    else if (!lc && rc) out.push(rs)
+    else out.push(preferLocal ? ls : rs)
+  }
+  return out.sort((a, b2) => a.start - b2.start || a.id.localeCompare(b2.id))
+}
+
+function mergeLocator(
+  b: MaterialLocator | undefined,
+  l: MaterialLocator,
+  r: MaterialLocator,
+  preferLocal: boolean,
+): MaterialLocator {
+  const out: MaterialLocator = {}
+  const keys: (keyof MaterialLocator)[] = ['page', 'paragraph', 'timestamp']
+  for (const k of keys) {
+    const bv = b?.[k]
+    const lv = l[k]
+    const rv = r[k]
+    let v: number | null | undefined
+    if (changed(lv, bv) && !changed(rv, bv)) v = lv
+    else if (!changed(lv, bv) && changed(rv, bv)) v = rv
+    else if (changed(lv, rv)) v = preferLocal ? lv : rv
+    else v = lv
+    if (v === undefined) continue
+    if (k === 'page') { if (v !== null) out.page = v }
+    else if (k === 'paragraph') { if (v !== null) out.paragraph = v }
+    else out.timestamp = v
+  }
+  return out
+}
+
+/**
+ * 单份材料合并：逐字段沿用「谁改过取谁，都改过取较新一侧」；
+ * 阅读位置（页/段/秒）与转写段单独细粒度合并。
+ * 这样一台设备翻页/加批注、另一台设备补引用或改转写，不会互相覆盖成冲突。
+ */
+function mergeMaterial(
+  b: Material | undefined,
+  l: Material,
+  r: Material,
+  preferLocal: boolean,
+): Material {
+  const pick = <K extends keyof Material>(key: K): Material[K] => {
+    const lv = l[key]
+    const rv = r[key]
+    const bv = b ? b[key] : undefined
+    const lc = changed(lv, bv)
+    const rc = changed(rv, bv)
+    if (lc && !rc) return lv
+    if (!lc && rc) return rv
+    if (changed(lv, rv)) return preferLocal ? lv : rv
+    return lv
+  }
+  const out: Material = { ...(preferLocal ? l : r) }
+  out.id = l.id
+  out.kind = pick('kind')
+  out.name = pick('name')
+  out.fingerprint = pick('fingerprint')
+  out.locator = mergeLocator(b?.locator, l.locator ?? {}, r.locator ?? {}, preferLocal)
+  const fileId = pick('fileId')
+  if (fileId !== undefined) out.fileId = fileId
+  const citation = pick('citation')
+  if (citation !== undefined) out.citation = citation
+  const duration = pick('duration')
+  if (duration !== undefined) out.duration = duration
+  const source = pick('source')
+  if (source !== undefined) out.source = source
+  const transcript = mergeTranscript(b?.transcript, l.transcript, r.transcript, preferLocal)
+  if (transcript !== undefined) out.transcript = transcript
+  return out
+}
+
+/**
+ * 材料列表合并（不做整字段冲突裁决）：
+ * - 两端各自新增的材料都保留
+ * - 一端移除（基线里存在、这一端没有）→ 移除生效
+ * - 两端都有的同一份材料按 mergeMaterial 细粒度合并
+ */
+export function mergeMaterials(
+  base: Material[] = [],
+  local: Material[] = [],
+  remote: Material[] = [],
+  preferLocal: boolean,
+): Material[] {
+  const bMap = new Map(base.map((m) => [m.id, m]))
+  const lMap = new Map(local.map((m) => [m.id, m]))
+  const rMap = new Map(remote.map((m) => [m.id, m]))
+  const ids = new Set([...lMap.keys(), ...rMap.keys()])
+  const out: Material[] = []
+  for (const id of ids) {
+    const b = bMap.get(id)
+    const l = lMap.get(id)
+    const r = rMap.get(id)
+    if (!l && !r) continue
+    if (!l && r) {
+      if (!b) out.push(r)
+      continue
+    }
+    if (l && !r) {
+      if (!b) out.push(l)
+      continue
+    }
+    if (l && r) out.push(mergeMaterial(b, l, r, preferLocal))
+  }
+  return out
+}
+
+/**
  * 三方合并：以 base（上次同步的共同祖先）为基准，判断每个字段被本地/远端哪一方改过。
  * - 只有一方改 → 自动采纳
  * - 两端都改且不一致 → 记为冲突，**保留本地版本**，交由用户人工确认
+ * - 批注、材料、断点锚点这类「系统自动记录 / 增量数据」单独按并集或时间合并，不打扰用户
  *
  * @param pendingFields 已存在但用户尚未处理的冲突字段（形如 "taskId:field"）。
  *   这些字段即使检测到远端更新，也不得自动采纳远端值，
@@ -86,9 +258,22 @@ export function mergeTasks(
       continue
     }
 
+    // 批注：按 id 并集合并，两端各自新增的高亮/笔记都保留
+    const mergedAnnotations = mergeAnnotations(l.annotations ?? [], r.annotations ?? [])
+    merged.annotations = mergedAnnotations
+    toPush.annotations = mergedAnnotations
+    toBase.annotations = mergedAnnotations
+
+    // 材料：列表级并集 + 单份材料细粒度合并，不当作整字段冲突
+    const localNewer = (l.progress?.updatedAt ?? '') >= (r.progress?.updatedAt ?? '')
+    const mergedMaterials = mergeMaterials(b?.materials ?? [], l.materials ?? [], r.materials ?? [], localNewer)
+    merged.materials = mergedMaterials
+    toPush.materials = mergedMaterials
+    toBase.materials = mergedMaterials
+
     const fields: (keyof Task)[] = [
       'title', 'description',
-      'materials', 'questions', 'nextSteps',
+      'questions', 'nextSteps',
     ]
     for (const f of fields) {
       const lv = l[f]
@@ -136,7 +321,7 @@ export function mergeTasks(
       // 只有本地改 / 两端一致 → 保留本地（merged 初值即本地）
     }
 
-    // 进度快照单独处理：只有「断点备注」是用户写的内容，值得让用户决定。
+    // 进度快照：只有「断点备注」是用户写的内容，值得让用户决定。
     // lastDevice、updatedAt 是系统字段，两台设备不同是正常的，不该报冲突。
     const lNote = l.progress?.note ?? ''
     const rNote = r.progress?.note ?? ''
@@ -144,35 +329,71 @@ export function mergeTasks(
     const noteLocalChanged = changed(lNote, bNote)
     const noteRemoteChanged = changed(rNote, bNote)
     const notePending = pendingFields.has(`${id}:progress`)
+    let noteLocal = lNote
+    let notePush = lNote
+    let noteBase = lNote
     if (noteLocalChanged && noteRemoteChanged && changed(lNote, rNote)) {
       conflicts.push({
         taskId: id, taskTitle: l.title, field: 'progress',
         fieldLabel: FIELD_LABEL.progress, local: lNote, remote: rNote,
       })
       // 服务端沿用远端断点备注，基线沿用祖先值
-      merged.progress = { ...l.progress, note: lNote }
-      toPush.progress = { ...r.progress, note: rNote }
-      toBase.progress = { ...(b?.progress ?? l.progress), note: bNote }
+      noteLocal = lNote
+      notePush = rNote
+      noteBase = bNote
     } else if (noteLocalChanged && !noteRemoteChanged) {
       // 只有本地改了断点备注 → 正常采纳本地
-      merged.progress = { ...l.progress, note: lNote }
-      toPush.progress = { ...l.progress, note: lNote }
-      toBase.progress = { ...l.progress, note: lNote }
+      noteLocal = lNote; notePush = lNote; noteBase = lNote
     } else if (!noteLocalChanged && noteRemoteChanged) {
       if (!notePending) {
-        merged.progress = { ...l.progress, note: rNote }
-        toPush.progress = { ...r.progress, note: rNote }
-        toBase.progress = { ...r.progress, note: rNote }
+        noteLocal = rNote; notePush = rNote; noteBase = rNote
         acceptedRemote++
       } else {
         conflicts.push({
           taskId: id, taskTitle: l.title, field: 'progress',
           fieldLabel: FIELD_LABEL.progress, local: lNote, remote: rNote,
         })
-        toPush.progress = { ...r.progress, note: rNote }
-        toBase.progress = { ...(b?.progress ?? l.progress), note: bNote }
+        noteLocal = lNote; notePush = rNote; noteBase = bNote
       }
+    } else if (changed(lNote, rNote)) {
+      // 两端都改成了同一个值以外的情形已在上方覆盖；这里兜底保持本地
+      noteLocal = lNote; notePush = lNote; noteBase = lNote
     }
+
+    // 断点锚点（读到哪一页哪一段 / 听到哪一秒）：系统自动记录的位置，三方合并
+    // - 只有远端移动了锚点（本地只是在改文字）→ 采纳远端位置，不能把别人读到哪覆盖掉
+    // - 两端都移动了 → 取整体快照更新更晚的一方
+    const lAnchor = l.progress?.anchor ?? null
+    const rAnchor = r.progress?.anchor ?? null
+    const bAnchor = b?.progress?.anchor ?? null
+    const anchorLocalChanged = changed(lAnchor, bAnchor)
+    const anchorRemoteChanged = changed(rAnchor, bAnchor)
+    let anchor = lAnchor
+    if (anchorRemoteChanged && !anchorLocalChanged) {
+      anchor = rAnchor
+      acceptedRemote++
+    } else if (anchorRemoteChanged && anchorLocalChanged && changed(lAnchor, rAnchor)) {
+      anchor = (r.progress?.updatedAt ?? '') > (l.progress?.updatedAt ?? '') ? rAnchor : lAnchor
+    }
+
+    const baseProgress = b?.progress ?? l.progress
+    merged.progress = {
+      ...l.progress,
+      lastDevice: l.progress?.lastDevice ?? 'desktop',
+      note: noteLocal,
+      anchor,
+    }
+    toPush.progress = {
+      ...l.progress,
+      note: notePush,
+      anchor,
+    }
+    toBase.progress = {
+      ...baseProgress,
+      note: noteBase,
+      anchor,
+    }
+
     tasks.push(merged)
     pushTasks.push(toPush)
     baseTasks.push(toBase)

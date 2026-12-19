@@ -1,9 +1,16 @@
-import type { Task } from './types'
+import type { PageLayout, Task } from './types'
 
 const DB_NAME = 'continuity-learning'
-const DB_VERSION = 2
+const DB_VERSION = 3
 const TASK_STORE = 'tasks'
 const BLOB_STORE = 'files'
+const PAGE_STORE = 'pages'
+
+export interface StoredPageLayout extends PageLayout {
+  key: string
+  docKey: string
+  extractedAt: string
+}
 
 export interface StoredFile {
   id: string
@@ -28,6 +35,11 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(BLOB_STORE)) {
         db.createObjectStore(BLOB_STORE, { keyPath: 'id' })
+      }
+      // v3：PDF 段落版面缓存（key = docKey:page），供段落锚点与 AI 检索复用
+      if (!db.objectStoreNames.contains(PAGE_STORE)) {
+        const pageStore = db.createObjectStore(PAGE_STORE, { keyPath: 'key' })
+        pageStore.createIndex('docKey', 'docKey', { unique: false })
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -123,6 +135,36 @@ export async function deleteFile(id: string): Promise<void> {
     tx.objectStore(BLOB_STORE).delete(id)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+  })
+}
+
+/* ---------- 段落版面缓存 ---------- */
+
+export async function getPageLayout(docKey: string, page: number): Promise<StoredPageLayout | undefined> {
+  const db = await withTimeout(openDB())
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(PAGE_STORE, 'readonly').objectStore(PAGE_STORE).get(`${docKey}:${page}`)
+    req.onsuccess = () => resolve(req.result as StoredPageLayout | undefined)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function putPageLayout(layout: PageLayout, docKey: string): Promise<void> {
+  const db = await withTimeout(openDB())
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PAGE_STORE, 'readwrite')
+    tx.objectStore(PAGE_STORE).put({ ...layout, key: `${docKey}:${layout.page}`, docKey, extractedAt: new Date().toISOString() })
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
+export async function listPageLayouts(docKey: string): Promise<StoredPageLayout[]> {
+  const db = await withTimeout(openDB())
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(PAGE_STORE, 'readonly').objectStore(PAGE_STORE).index('docKey').getAll(docKey)
+    req.onsuccess = () => resolve((req.result as StoredPageLayout[]).sort((a, b) => a.page - b.page))
+    req.onerror = () => reject(req.error)
   })
 }
 

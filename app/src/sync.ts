@@ -148,6 +148,29 @@ export function saveRevision(rev: number): void {
 }
 
 /**
+ * 任务「内容签名」：剔除 updatedAt、progress.updatedAt、progress.lastDevice 这些
+ * 每次本地保存都会变化的系统字段，只保留用户可见的真实内容。
+ * 同步判定与待同步计数都必须以它为准，否则每次保存都会被误判为「有新改动」。
+ */
+export function contentSignature(t: Task): string {
+  return JSON.stringify({
+    ...t,
+    updatedAt: '',
+    progress: { ...t.progress, updatedAt: '', lastDevice: '' },
+  })
+}
+
+/** 本地内容是否相对同步基线真的发生了变化 */
+export function hasLocalChanges(local: Task[], base: Task[]): boolean {
+  if (local.length !== base.length) return true
+  const baseMap = new Map(base.map((t) => [t.id, t]))
+  return local.some((t) => {
+    const b = baseMap.get(t.id)
+    return !b || contentSignature(b) !== contentSignature(t)
+  })
+}
+
+/**
  * 统计本地有多少条任务尚未同步到接续空间。
  * 以「上次成功同步时的基线」为参照逐条比对，产出可展示的待同步条数。
  * 这是离线演示的核心：让"断网期间攒了多少改动"看得见。
@@ -158,9 +181,7 @@ export function countPending(local: Task[], base: Task[]): number {
   for (const t of local) {
     const b = baseMap.get(t.id)
     if (!b) { pending++; continue }
-    // updatedAt 与 progress.updatedAt 每次本地编辑都会变，不能作为"内容变化"的依据
-    const strip = (x: Task) => JSON.stringify({ ...x, updatedAt: '', progress: { ...x.progress, updatedAt: '' } })
-    if (strip(b) !== strip(t)) pending++
+    if (contentSignature(b) !== contentSignature(t)) pending++
   }
   return pending
 }

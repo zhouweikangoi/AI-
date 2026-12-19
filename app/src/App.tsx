@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DeviceKind, Material, Task } from './types'
-import { DEVICE_LABEL, emptyProgress, inferMaterialKind, newTask } from './types'
-import { deleteFile, deleteTask, fingerprint, getFile, getTask, listTasks, putFile, putTask } from './db'
+import type { DeviceKind, Task } from './types'
+import { emptyProgress, newTask } from './types'
+import { deleteTask, getTask, listTasks, putTask } from './db'
 import { mergeTasks } from './merge'
 import ConflictPanel from './ConflictPanel'
 import DeviceCompare from './DeviceCompare'
+import TaskDetail from './TaskDetail'
 import {
   applyChoice, conflictId, loadConflicts, mergeConflictList,
   removeConflict, saveConflicts, type PendingConflict,
 } from './conflicts'
-import PdfReader from './PdfReader'
 import {
-  base64ToBlob, countPending, loadBase, loadPairing, loadRevision,
+  countPending, hasLocalChanges, loadBase, loadPairing, loadRevision,
   saveBase, savePairing, saveRevision, setSimulatedOffline, syncApi, type Pairing,
 } from './sync'
 
@@ -61,6 +61,15 @@ export default function App() {
   const resolvingRef = useRef(false)
   const wasOfflineRef = useRef(false)
   const queuedRef = useRef(0)
+  // 本地写入纪元：每次用户保存 +1。同步轮次读到旧纪元时丢弃回写，避免覆盖新改动。
+  const localEpoch = useRef(0)
+  // 本地存储写入串行化：用户保存与同步回写按顺序落库，不会互相穿插覆盖。
+  const writeChain = useRef<Promise<unknown>>(Promise.resolve())
+  const serializedWrites = useCallback((fn: () => Promise<void>): Promise<void> => {
+    const run = writeChain.current.then(fn, fn)
+    writeChain.current = run.then(() => undefined, () => undefined)
+    return run
+  }, [])
 
   const isOffline = !online || simulatedOffline
 
@@ -111,8 +120,13 @@ export default function App() {
     if (resolvingRef.current) return
     syncLock.current = true
     setSyncStatus('syncing')
+    let retry = false
     try {
       const local = await listTasks()
+      // 记录读取本地快照时的写入纪元：网络往返期间若本地又保存了新改动，
+      // 本轮结果基于旧快照，绝不能拿它回写本地（会覆盖用户刚存下的改动），
+      // 丢弃后立即重跑下一轮。
+      const epochAtStart = localEpoch.current
       const base = loadBase()
       setPending(countPending(local, base))
 
@@ -123,17 +137,28 @@ export default function App() {
       }
 
       const remote = await syncApi.pull(p.code)
+      if (localEpoch.current !== epochAtStart) {
+        retry = true
+        return
+      }
 
-      const localDirty = JSON.stringify(local) !== JSON.stringify(base)
+      const localDirty = hasLocalChanges(local, base)
 
       if (!localDirty) {
-        // 本地无改动：只需确认远端有更新时拉下来
+        // 本地无改动：只在远端确有更新时拉下来。
+        // 注意不能在「远端也没变」时无条件 refresh——那会生成全新的 tasks 引用，
+        // 触发本文件的同步 effect 再次进入 doSync，形成空转的同步风暴，
+        // 还可能用旧的读取结果覆盖用户刚提交的改动。
         if (remote.revision !== loadRevision()) {
-          await applyRemote(remote)
+          let stale = false
+          await serializedWrites(async () => {
+            if (localEpoch.current !== epochAtStart) { stale = true; return }
+            await applyRemote(remote)
+          })
+          if (stale) { retry = true; return }
         } else {
-          await refresh()
+          saveRevision(remote.revision)
         }
-        saveRevision(remote.revision)
         setSyncStatus('idle')
         setPending(0)
       } else {
@@ -152,11 +177,24 @@ export default function App() {
           (r) => mergeTasks(base, local, r.tasks, pendingFields).pushTasks,
         )
 
-        // 本地保留自己的版本（冲突字段），等服务端版本与用户选择
-        await applyTasks(result.tasks, local)
-        // 基线用 baseTasks：冲突字段保留祖先值，保证下一轮仍能检出冲突
-        saveBase(result.baseTasks)
-        saveRevision(out.revision)
+        // 推送期间本地又变了：本轮不能用旧快照回写本地任务（会覆盖刚存下的改动），
+        // 但服务端已经收下了这次推送——基线与 revision 必须同步推进到「刚推上去的版本」，
+        // 否则下一轮会把这次自己推上去的远端版本误判成「对方改的」，凭空冒出冲突。
+        let stale = localEpoch.current !== epochAtStart
+        await serializedWrites(async () => {
+          if (localEpoch.current !== epochAtStart) stale = true
+          if (stale) {
+            // 基线用 baseTasks：冲突字段保留祖先值，保证下一轮仍能检出冲突
+            saveBase(result.baseTasks)
+            saveRevision(out.revision)
+            return
+          }
+          // 本地保留自己的版本（冲突字段），等服务端版本与用户选择
+          await applyTasks(result.tasks, local)
+          saveBase(result.baseTasks)
+          saveRevision(out.revision)
+        })
+        if (stale) { retry = true; return }
 
         // 记录新冲突：与已有冲突合并持久化，用户不处理就一直挂着
         if (remoteChanged && result.conflicts.length) {
@@ -194,8 +232,28 @@ export default function App() {
       setSyncStatus(isOfflineRef.current ? 'offline' : 'error')
     } finally {
       syncLock.current = false
+      if (retry) {
+        window.setTimeout(() => {
+          if (!syncLock.current && !isOfflineRef.current) void doSync(p)
+        }, 100)
+      }
     }
   }, [refresh])
+
+  // 本地保存后尽快安排一次同步（合并节流）。
+  // 不再把 tasks 放进同步 effect 的依赖：同步回写会刷新任务列表，
+  // 若据此再次触发同步，一旦某轮出现内容不一致就会形成满速空转的同步风暴。
+  const syncSoonRef = useRef<number | null>(null)
+  const scheduleSync = useCallback((p: Pairing) => {
+    if (syncSoonRef.current !== null) return
+    syncSoonRef.current = window.setTimeout(() => {
+      syncSoonRef.current = null
+      if (!isOfflineRef.current) void doSync(p)
+    }, 300)
+  }, [doSync])
+  useEffect(() => () => {
+    if (syncSoonRef.current !== null) window.clearTimeout(syncSoonRef.current)
+  }, [])
 
   // 离线状态切换时：记录事件，并在恢复网络后立即尝试补同步
   useEffect(() => {
@@ -247,7 +305,7 @@ export default function App() {
       if (!joiningRef.current) void doSync(pairing)
     }, 5000)
     return () => clearInterval(timer)
-  }, [pairing, doSync, tasks])
+  }, [pairing, doSync])
 
   const selected = tasks.find((t) => t.id === selectedId) ?? null
 
@@ -268,9 +326,14 @@ export default function App() {
       updatedAt: new Date().toISOString(),
       progress: { ...next.progress, lastDevice: device, updatedAt: new Date().toISOString() },
     }
-    await putTask(withStamp)
+    // 同步给纪元加一：正在进行的同步轮次看到纪元变化就会放弃回写旧快照
+    localEpoch.current += 1
+    await serializedWrites(async () => {
+      await putTask(withStamp)
+    })
     setTasks((prev) => prev.map((t) => (t.id === withStamp.id ? withStamp : t)))
     await refreshPending()
+    if (pairing) scheduleSync(pairing)
   }
 
   const handleCreate = async () => {
@@ -284,6 +347,7 @@ export default function App() {
       await refresh()
       setSelectedId(t.id)
       await refreshPending()
+      if (pairing) scheduleSync(pairing)
     } catch (e) {
       setNotice({ kind: 'err', text: `创建失败：${e instanceof Error ? e.message : '未知错误'}` })
     }
@@ -297,6 +361,7 @@ export default function App() {
     await refresh()
     await refreshPending()
     setNotice({ kind: 'ok', text: '任务已删除' })
+    if (pairing) scheduleSync(pairing)
   }
 
   const handlePairCreate = async () => {
@@ -304,8 +369,8 @@ export default function App() {
     joiningRef.current = true
     try {
       const p = await syncApi.create()
-      // base 设为当前本地状态：首次同步只需推送本地已有的任务
-      saveBase(await listTasks()); saveRevision(0); setConflicts([])
+      // 基线设为空集：当前本地已有的任务都视为「待推送的新增」，首次同步全部推到新空间
+      saveBase([]); saveRevision(0); setConflicts([])
       savePairing(p)
       await refresh()
       setPairing(p)
@@ -599,295 +664,4 @@ function syncLabel(s: SyncStatus): string {
     error: '同步失败（本地仍可用）', conflict: '有冲突待确认',
     offline: '离线中，等待恢复',
   }[s]
-}
-
-function TaskDetail({
-  task, pairing, notify, onSave, onDelete,
-}: {
-  task: Task
-  pairing: Pairing | null
-  notify: (kind: 'ok' | 'err', text: string) => void
-  onSave: (t: Task) => void
-  onDelete: () => void
-}) {
-  const [draft, setDraft] = useState<Task>(task)
-  const [showSteps, setShowSteps] = useState(false)
-  const [reader, setReader] = useState<{ blob: Blob; name: string; materialId: string; page: number } | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const taskIdRef = useRef(task.id)
-  const dirtyRef = useRef(false)
-  // 用 ref 镜像最新草稿：onBlur 提交时读到的一定是最新值，
-  // 而不是 React 重渲染前的旧闭包（否则快速输入后立刻失焦会丢改动）。
-  const draftRef = useRef(draft)
-
-  // 切换任务时重置草稿；同一任务收到远端更新时，仅在本地没有未保存改动时才采纳，
-  // 否则会覆盖用户正在输入的内容。
-  useEffect(() => {
-    if (taskIdRef.current !== task.id) {
-      taskIdRef.current = task.id
-      dirtyRef.current = false
-      draftRef.current = task
-      setDraft(task)
-      return
-    }
-    if (!dirtyRef.current) {
-      draftRef.current = task
-      setDraft(task)
-    }
-  }, [task])
-
-  const set = <K extends keyof Task>(key: K, value: Task[K]) => {
-    dirtyRef.current = true
-    // 同步更新 ref，保证紧随其后的失焦提交能读到最新值
-    const next = { ...draftRef.current, [key]: value }
-    draftRef.current = next
-    setDraft(next)
-  }
-
-  // 保存草稿：写入本机并清除脏标记
-  const commit = (t: Task) => {
-    dirtyRef.current = false
-    draftRef.current = t
-    onSave(t)
-  }
-
-  // 失焦提交：始终以 ref 中的最新草稿为准，避免旧闭包丢改动
-  const commitLatest = () => {
-    if (dirtyRef.current) commit(draftRef.current)
-  }
-
-  // 即时保存：输入过程中就落库（节流），避免用户改完直接切走导致丢失。
-  // 用于描述、断点备注这类"边写边存"的长文本。
-  const saveTimer = useRef<number | null>(null)
-  const saveSoon = () => {
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
-    saveTimer.current = window.setTimeout(() => {
-      saveTimer.current = null
-      if (dirtyRef.current) commit(draftRef.current)
-    }, 300)
-  }
-  useEffect(() => () => {
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
-  }, [])
-
-  // 导入本地 PDF：存进 IndexedDB；若已开启接续，同时上传到接续空间供其他设备取用
-  const importPdf = async (file: File | undefined) => {
-    if (!file) return
-    try {
-      const fileId = crypto.randomUUID()
-      const fp = await fingerprint(file)
-      await putFile({
-        id: fileId, name: file.name, type: file.type, size: file.size,
-        blob: file, addedAt: new Date().toISOString(),
-      })
-      const m: Material = {
-        id: crypto.randomUUID(), kind: 'pdf', name: file.name,
-        locator: { page: 1 }, fingerprint: fp, fileId,
-      }
-      const next = [...draftRef.current.materials, m]
-      set('materials', next)
-      commit({ ...draftRef.current, materials: next })
-
-      // 上传文件本体，让其他设备也能打开同一份材料
-      if (pairing) {
-        try {
-          await syncApi.putFile(pairing.code, pairing.token, fp, file.name, file.type, file)
-        } catch {
-          notify('err', '材料已保存，但未能上传到接续空间（其他设备可能无法打开）')
-        }
-      }
-    } catch {
-      // 文件过大或存储失败时，退化为只记文件名
-      const m: Material = {
-        id: crypto.randomUUID(), kind: 'pdf', name: file.name,
-        locator: { page: 1 }, fingerprint: '',
-      }
-      const next = [...draftRef.current.materials, m]
-      set('materials', next)
-      commit({ ...draftRef.current, materials: next })
-    } finally {
-      if (fileInputRef.current) fileInputRef.current.value = ''
-    }
-  }
-
-  // 打开材料：本地有文件直接读；本地没有则从接续空间自动下载
-  const openMaterial = async (m: Material) => {
-    if (m.kind !== 'pdf') return
-    let blob: Blob | undefined
-    if (m.fileId) {
-      const stored = await getFile(m.fileId)
-      if (stored) blob = stored.blob
-    }
-    if (!blob && m.fingerprint && pairing) {
-      try {
-        const remote = await syncApi.getFile(pairing.code, m.fingerprint)
-        blob = base64ToBlob(remote.data, remote.type)
-        if (m.fileId) {
-          await putFile({
-            id: m.fileId, name: remote.name, type: remote.type,
-            size: remote.size, blob, addedAt: new Date().toISOString(),
-          })
-        }
-      } catch {
-        notify('err', '该材料尚未同步到接续空间，请先在有文件的设备上打开一次')
-        return
-      }
-    }
-    if (!blob) {
-      notify('err', '本地没有这份材料，请重新导入')
-      return
-    }
-    setReader({
-      blob, name: m.name, materialId: m.id, page: m.locator.page ?? 1,
-    })
-  }
-
-  // 阅读器翻页：自动回写材料页码与任务锚点（零输入的进度快照）
-  const onPageChange = async (page: number) => {
-    if (!reader) return
-    const nextMaterials = draftRef.current.materials.map((m) =>
-      m.id === reader.materialId ? { ...m, locator: { ...m.locator, page } } : m,
-    )
-    set('materials', nextMaterials)
-    commit({
-      ...draftRef.current,
-      materials: nextMaterials,
-      progress: {
-        ...draft.progress,
-        anchor: { materialId: reader.materialId, page },
-        updatedAt: new Date().toISOString(),
-      },
-    })
-  }
-
-  const removeMaterial = async (m: Material) => {
-    const next = draftRef.current.materials.filter((x) => x.id !== m.id)
-    set('materials', next)
-    commit({ ...draftRef.current, materials: next })
-    if (m.fileId) await deleteFile(m.fileId)
-  }
-
-  return (
-    <div className="detail">
-      <div className="detail-head">
-        <div className="grow">
-          <input
-            className="title-input"
-            value={draft.title}
-            onChange={(e) => set('title', e.target.value)}
-            onBlur={() => commitLatest()}
-            aria-label="任务名称"
-            placeholder="任务名"
-          />
-          <div className="subline">
-            <span className="stamp">
-              {DEVICE_LABEL[task.progress.lastDevice]}上改的 · {new Date(task.updatedAt).toLocaleString('zh-CN')}
-            </span>
-          </div>
-        </div>
-        <button className="btn danger" onClick={onDelete}>删除任务</button>
-      </div>
-
-      <section className="block">
-        <label className="block-label">描述</label>
-        <textarea
-          value={draft.description}
-          onChange={(e) => { set('description', e.target.value); saveSoon() }}
-          onBlur={() => commitLatest()}
-          placeholder="一句话说清这项任务是做什么的，方便你想起它"
-          rows={2}
-        />
-      </section>
-
-      <section className="block">
-        <div className="block-head">
-          <label className="block-label">材料</label>
-          <button className="btn small" onClick={() => fileInputRef.current?.click()}>＋ 导入 PDF</button>
-          <input
-            ref={fileInputRef} type="file" accept="application/pdf,.pdf" hidden
-            onChange={(e) => void importPdf(e.target.files?.[0])}
-          />
-        </div>
-        <p className="hint-line">点 PDF 直接打开并跳到你上次读到的页；翻页会自动记下断点。</p>
-        {draft.materials.length === 0 && (
-          <p className="empty small">还没有材料。导入一份 PDF，或手填一条材料名。</p>
-        )}
-        <ul className="material-list">
-          {draft.materials.map((m) => (
-            <li key={m.id}>
-              {m.kind === 'pdf' && m.fileId ? (
-                <button className="material-open" onClick={() => void openMaterial(m)} title="打开并跳到上次读到的页">
-                  <span className="material-name">{m.name || '未命名.pdf'}</span>
-                  <span className="material-page">第 {m.locator.page ?? 1} 页</span>
-                </button>
-              ) : (
-                <>
-                  <input
-                    value={m.name}
-                    onChange={(e) => {
-                      const next = [...draftRef.current.materials]
-                      next[next.findIndex((x) => x.id === m.id)] = {
-                        ...m, name: e.target.value, kind: inferMaterialKind(e.target.value),
-                      }
-                      set('materials', next)
-                    }}
-                    onBlur={() => commitLatest()}
-                    placeholder="材料名，如 机器学习导论.pdf"
-                  />
-                  <span className="kind-tag">{m.kind}</span>
-                  <span className="locator">第 {m.locator.page ?? 1} 页</span>
-                </>
-              )}
-              <button className="icon-btn" onClick={() => void removeMaterial(m)} aria-label="移除材料">×</button>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="block">
-        <label className="block-label">断点备注</label>
-        <textarea
-          value={draft.progress.note}
-          onChange={(e) => { set('progress', { ...draftRef.current.progress, note: e.target.value }); saveSoon() }}
-          onBlur={() => commitLatest()}
-          placeholder="上次读到哪、卡在哪个地方、有哪个疑问——换设备后最需要的就是这句"
-          rows={2}
-        />
-      </section>
-
-      <section className="block">
-        <button className="btn small" onClick={() => setShowSteps((v) => !v)}>
-          {showSteps ? '收起' : '需要我帮你理一理？'}
-        </button>
-        {showSteps && (
-          <ul className="steps">
-            {(task.nextSteps.length ? task.nextSteps : deriveSteps(task)).map((s, i) => (
-              <li key={i}>{s}</li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {reader && (
-        <PdfReader
-          blob={reader.blob}
-          fileName={reader.name}
-          startPage={reader.page}
-          onPageChange={(p) => void onPageChange(p)}
-          onClose={() => setReader(null)}
-        />
-      )}
-    </div>
-  )
-}
-
-function deriveSteps(task: Task): string[] {
-  const steps: string[] = []
-  const p = task.progress
-  if (p.anchor) steps.push(`打开《${task.materials.find((m) => m.id === p.anchor?.materialId)?.name ?? '主材料'}》，跳到断点位置`)
-  else if (task.materials.length) steps.push(`从《${task.materials[0].name}》开始读，读到哪记到哪`)
-  else steps.push('先把要用到的材料加进来')
-  if (task.questions.length) steps.push(`复核 ${task.questions.length} 条待核查疑问`)
-  steps.push('整理本阶段笔记，更新断点备注')
-  return steps.slice(0, 3)
 }
