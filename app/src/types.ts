@@ -34,7 +34,7 @@ export interface Progress {
 export interface Task {
   id: string
   title: string
-  goal: string
+  description: string
   scenario: TaskScenario
   deadline: string
   materials: Material[]
@@ -81,7 +81,7 @@ export function newTask(partial: Partial<Task> = {}): Task {
   return {
     id: crypto.randomUUID(),
     title: partial.title ?? '未命名任务',
-    goal: partial.goal ?? '',
+    description: partial.description ?? '',
     scenario: partial.scenario ?? '课程项目',
     deadline: partial.deadline ?? '',
     materials: partial.materials ?? [],
