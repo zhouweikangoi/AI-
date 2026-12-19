@@ -63,3 +63,6 @@ server/data/
 *.png
 *.jpg
 *.jpeg
+
+# 例外：演示截图需要入库（计划书与答辩材料要引用）
+!screenshots/*.png
