@@ -40,7 +40,22 @@ function apiBase(): string {
   return import.meta.env.DEV ? 'http://localhost:8787' : ''
 }
 
+/**
+ * 模拟断网开关（仅用于演示与测试）。
+ * 打开后所有同步请求立即失败，模拟"网络不通"，但不影响页面本身的使用。
+ */
+let simulatedOffline = false
+export function setSimulatedOffline(v: boolean): void {
+  simulatedOffline = v
+}
+export function isSimulatedOffline(): boolean {
+  return simulatedOffline
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (simulatedOffline) {
+    throw new SyncError('当前处于离线状态', 0)
+  }
   let res: Response
   try {
     res = await fetch(apiBase() + path, {
@@ -130,4 +145,22 @@ export function loadRevision(): number {
 }
 export function saveRevision(rev: number): void {
   localStorage.setItem(KEY_REV, String(rev))
+}
+
+/**
+ * 统计本地有多少条任务尚未同步到接续空间。
+ * 以「上次成功同步时的基线」为参照逐条比对，产出可展示的待同步条数。
+ * 这是离线演示的核心：让"断网期间攒了多少改动"看得见。
+ */
+export function countPending(local: Task[], base: Task[]): number {
+  const baseMap = new Map(base.map((t) => [t.id, t]))
+  let pending = 0
+  for (const t of local) {
+    const b = baseMap.get(t.id)
+    if (!b) { pending++; continue }
+    // updatedAt 与 progress.updatedAt 每次本地编辑都会变，不能作为"内容变化"的依据
+    const strip = (x: Task) => JSON.stringify({ ...x, updatedAt: '', progress: { ...x.progress, updatedAt: '' } })
+    if (strip(b) !== strip(t)) pending++
+  }
+  return pending
 }

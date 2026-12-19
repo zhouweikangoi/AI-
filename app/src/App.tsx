@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DeviceKind, Material, Progress, Task } from './types'
+import type { DeviceKind, Material, Task } from './types'
 import { DEVICE_LABEL, emptyProgress, inferMaterialKind, newTask } from './types'
 import { deleteFile, deleteTask, fingerprint, getFile, listTasks, putFile, putTask } from './db'
 import { mergeTasks, type ConflictItem } from './merge'
 import PdfReader from './PdfReader'
 import {
-  base64ToBlob, loadBase, loadPairing, loadRevision, saveBase, savePairing, saveRevision,
-  syncApi, type Pairing,
+  base64ToBlob, countPending, loadBase, loadPairing, loadRevision,
+  saveBase, savePairing, saveRevision, setSimulatedOffline, syncApi, type Pairing,
 } from './sync'
 
 type Notice = { kind: 'ok' | 'err'; text: string } | null
-type SyncStatus = 'off' | 'idle' | 'syncing' | 'error' | 'conflict'
+type SyncStatus = 'off' | 'idle' | 'syncing' | 'error' | 'conflict' | 'offline'
+
+/** 离线事件：用于在界面上呈现"断网期间发生了什么、恢复后怎么处理的" */
+interface OfflineEvent {
+  id: string
+  time: string
+  kind: 'local' | 'queued' | 'restored' | 'synced'
+  text: string
+}
 
 function detectDevice(): DeviceKind {
   const w = window.innerWidth
@@ -29,8 +37,25 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine)
   const [lastSync, setLastSync] = useState<string>('')
   const [busy, setBusy] = useState(false)
+  const [simulatedOffline, setSimulatedOfflineState] = useState(false)
+  const [pending, setPending] = useState(0)
+  const [offlineLog, setOfflineLog] = useState<OfflineEvent[]>([])
   const syncLock = useRef(false)
   const joiningRef = useRef(false)
+  // 用 ref 记录跨异步边界的同步状态，避免闭包读到旧值
+  const isOfflineRef = useRef(false)
+  const wasOfflineRef = useRef(false)
+  const queuedRef = useRef(0)
+
+  const isOffline = !online || simulatedOffline
+
+  // 记录离线事件，让断网期间发生了什么在界面上留痕
+  const pushEvent = useCallback((kind: OfflineEvent['kind'], text: string) => {
+    setOfflineLog((prev) => [
+      { id: crypto.randomUUID(), time: new Date().toLocaleTimeString('zh-CN'), kind, text },
+      ...prev,
+    ].slice(0, 12))
+  }, [])
 
   const refresh = useCallback(async () => {
     const all = await listTasks()
@@ -67,6 +92,14 @@ export default function App() {
     try {
       const local = await listTasks()
       const base = loadBase()
+      setPending(countPending(local, base))
+
+      if (isOfflineRef.current) {
+        // 离线：保留本地状态，不做任何网络请求，标记为待同步
+        setSyncStatus('offline')
+        return
+      }
+
       const remote = await syncApi.pull(p.code)
 
       const localDirty = JSON.stringify(local) !== JSON.stringify(base)
@@ -80,6 +113,7 @@ export default function App() {
         }
         saveRevision(remote.revision)
         setSyncStatus('idle')
+        setPending(0)
       } else {
         // 本地有改动：以服务端当前 revision 为基线推送，冲突时自动合并重试
         const result = mergeTasks(base, local, remote.tasks)
@@ -96,15 +130,37 @@ export default function App() {
         saveRevision(out.revision)
         setConflicts(remoteChanged ? result.conflicts : [])
         setSyncStatus(result.conflicts.length && remoteChanged ? 'conflict' : 'idle')
+        const remain = countPending(out.tasks, out.tasks)
+        setPending(remain)
+        if (wasOfflineRef.current && remain === 0) {
+          // 从离线恢复并补齐同步：明确告诉用户断网期间的改动已经送出去了
+          pushEvent('synced', `网络恢复，${queuedRef.current} 项离线期间的改动已自动同步`)
+          queuedRef.current = 0
+        }
         await refresh()
       }
       setLastSync(new Date().toLocaleTimeString('zh-CN'))
     } catch {
-      setSyncStatus('error')
+      setSyncStatus(isOfflineRef.current ? 'offline' : 'error')
     } finally {
       syncLock.current = false
     }
   }, [refresh])
+
+  // 离线状态切换时：记录事件，并在恢复网络后立即尝试补同步
+  useEffect(() => {
+    const prev = isOfflineRef.current
+    isOfflineRef.current = isOffline
+    if (prev === isOffline) return
+    if (isOffline) {
+      wasOfflineRef.current = true
+      pushEvent('local', '已断网：你的记录会保存在本机，恢复网络后自动同步')
+    } else if (wasOfflineRef.current) {
+      wasOfflineRef.current = false
+      pushEvent('restored', '网络已恢复，正在自动补同步…')
+      if (pairing) void doSync(pairing)
+    }
+  }, [isOffline, pushEvent, pairing, doSync])
 
   // 用远端任务覆盖本地（含删除本地多余项）
   const applyRemote = useCallback(async (remote: { revision: number; tasks: Task[] }) => {
@@ -145,6 +201,17 @@ export default function App() {
 
   const selected = tasks.find((t) => t.id === selectedId) ?? null
 
+  // 重新统计待同步条数，并在离线时记入离线事件
+  const refreshPending = useCallback(async () => {
+    const local = await listTasks()
+    const n = countPending(local, loadBase())
+    setPending(n)
+    if (n > 0 && isOfflineRef.current) {
+      queuedRef.current = n
+      pushEvent('queued', `离线中：又改了 ${n} 处，已排队等待同步`)
+    }
+  }, [pushEvent])
+
   const mutate = async (next: Task) => {
     const withStamp = {
       ...next,
@@ -153,6 +220,7 @@ export default function App() {
     }
     await putTask(withStamp)
     setTasks((prev) => prev.map((t) => (t.id === withStamp.id ? withStamp : t)))
+    await refreshPending()
   }
 
   const handleCreate = async () => {
@@ -165,6 +233,7 @@ export default function App() {
       await putTask(t)
       await refresh()
       setSelectedId(t.id)
+      await refreshPending()
     } catch (e) {
       setNotice({ kind: 'err', text: `创建失败：${e instanceof Error ? e.message : '未知错误'}` })
     }
@@ -176,6 +245,7 @@ export default function App() {
     // 打删除墓碑而非直接移除：墓碑会同步到其他设备，避免"远端少一条就误删本地"
     await putTask({ ...t, deleted: true, updatedAt: new Date().toISOString() })
     await refresh()
+    await refreshPending()
     setNotice({ kind: 'ok', text: '任务已删除' })
   }
 
@@ -230,11 +300,6 @@ export default function App() {
     setNotice({ kind: 'ok', text: '已退出接续，任务仍保存在本机' })
   }
 
-  const updateProgress = async (patch: Partial<Progress>) => {
-    if (!selected) return
-    await mutate({ ...selected, progress: { ...selected.progress, ...patch, updatedAt: new Date().toISOString() } })
-  }
-
   return (
     <div className="app">
       <header className="topbar">
@@ -246,8 +311,8 @@ export default function App() {
           </div>
         </div>
         <div className="header-right">
-          <span className={`net-chip ${online ? 'on' : 'off'}`}>
-            {online ? '● 在线' : '○ 离线中，本地照用'}
+          <span className={`net-chip ${isOffline ? 'off' : 'on'}`}>
+            {isOffline ? '○ 离线中，本地照用' : '● 在线'}
           </span>
         </div>
       </header>
@@ -255,27 +320,67 @@ export default function App() {
       {notice && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
 
       <section className="syncbar">
-        {!pairing ? (
-          <div className="pair-row">
-            <span className="pair-title">开启接续后，任务会在你的设备间自动同步</span>
-            <button className="btn primary small" onClick={() => void handlePairCreate()} disabled={busy}>开启接续</button>
-            <span className="pair-or">已有接续码？</span>
+        <div className="sync-left">
+          {!pairing ? (
+            <>
+              <span className="pair-title">开启接续后，任务会在你的设备间自动同步</span>
+              <button className="btn primary small" onClick={() => void handlePairCreate()} disabled={busy}>开启接续</button>
+              <span className="pair-or">已有接续码？</span>
+              <input
+                className="code-input" inputMode="numeric" maxLength={6} placeholder="6 位数字"
+                value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
+              />
+              <button className="btn small" onClick={() => void handlePairJoin()} disabled={busy}>加入</button>
+            </>
+          ) : (
+            <>
+              <span className="pair-title">接续码 <b>{pairing.code}</b></span>
+              <button className="btn small" onClick={() => void navigator.clipboard?.writeText(pairing.code)}>复制</button>
+              <span className={`sync-state ${syncStatus}`}>{syncLabel(syncStatus)}{lastSync ? ` · ${lastSync}` : ''}</span>
+              {pending > 0 && <span className="pending-chip">{pending} 项待同步</span>}
+              <span className="pair-hint">在其他设备输入此码即可接续</span>
+              <button className="btn small danger" onClick={handleUnpair}>退出</button>
+            </>
+          )}
+        </div>
+
+        <div className="demo-switch">
+          <span className="demo-label">演示</span>
+          <label className="switch">
             <input
-              className="code-input" inputMode="numeric" maxLength={6} placeholder="6 位数字"
-              value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
+              type="checkbox"
+              checked={simulatedOffline}
+              onChange={(e) => {
+                const v = e.target.checked
+                setSimulatedOffline(v)
+                setSimulatedOfflineState(v)
+              }}
             />
-            <button className="btn small" onClick={() => void handlePairJoin()} disabled={busy}>加入</button>
-          </div>
-        ) : (
-          <div className="pair-row">
-            <span className="pair-title">接续码 <b>{pairing.code}</b></span>
-            <button className="btn small" onClick={() => void navigator.clipboard?.writeText(pairing.code)}>复制</button>
-            <span className={`sync-state ${syncStatus}`}>{syncLabel(syncStatus)}{lastSync ? ` · ${lastSync}` : ''}</span>
-            <span className="pair-hint">在其他设备输入此码即可接续</span>
-            <button className="btn small danger" onClick={handleUnpair}>退出</button>
-          </div>
-        )}
+            <span className="switch-track"><span className="switch-thumb" /></span>
+            <span className="switch-text">模拟断网</span>
+          </label>
+        </div>
       </section>
+
+      {isOffline && (
+        <section className="offline-banner">
+          <div className="offline-title">当前处于离线状态</div>
+          <div className="offline-desc">
+            你可以照常阅读 PDF、记录断点、修改任务。所有改动都保存在本机
+            {pending > 0 ? `，当前有 <b>${pending}</b> 项改动排队等待同步` : ''}。
+            网络恢复后会自动补上，不需要你手动操作。
+          </div>
+          {offlineLog.length > 0 && (
+            <ul className="offline-log">
+              {offlineLog.slice(0, 4).map((e) => (
+                <li key={e.id} className={`log-${e.kind}`}>
+                  <span className="log-time">{e.time}</span>{e.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {conflicts.length > 0 && (
         <section className="conflict-bar">
@@ -322,7 +427,6 @@ export default function App() {
               pairing={pairing}
               notify={(kind, text) => setNotice({ kind, text })}
               onSave={(next) => { void mutate(next) }}
-              onProgress={updateProgress}
               onDelete={() => void handleDelete(selected.id)}
             />
           )}
@@ -343,17 +447,17 @@ function syncLabel(s: SyncStatus): string {
   return {
     off: '未开启', idle: '已同步', syncing: '同步中…',
     error: '同步失败（本地仍可用）', conflict: '有冲突待确认',
+    offline: '离线中，等待恢复',
   }[s]
 }
 
 function TaskDetail({
-  task, pairing, notify, onSave, onProgress, onDelete,
+  task, pairing, notify, onSave, onDelete,
 }: {
   task: Task
   pairing: Pairing | null
   notify: (kind: 'ok' | 'err', text: string) => void
   onSave: (t: Task) => void
-  onProgress: (p: Partial<Progress>) => void
   onDelete: () => void
 }) {
   const [draft, setDraft] = useState<Task>(task)
@@ -362,6 +466,9 @@ function TaskDetail({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const taskIdRef = useRef(task.id)
   const dirtyRef = useRef(false)
+  // 用 ref 镜像最新草稿：onBlur 提交时读到的一定是最新值，
+  // 而不是 React 重渲染前的旧闭包（否则快速输入后立刻失焦会丢改动）。
+  const draftRef = useRef(draft)
 
   // 切换任务时重置草稿；同一任务收到远端更新时，仅在本地没有未保存改动时才采纳，
   // 否则会覆盖用户正在输入的内容。
@@ -369,24 +476,35 @@ function TaskDetail({
     if (taskIdRef.current !== task.id) {
       taskIdRef.current = task.id
       dirtyRef.current = false
+      draftRef.current = task
       setDraft(task)
       return
     }
-    if (!dirtyRef.current) setDraft(task)
+    if (!dirtyRef.current) {
+      draftRef.current = task
+      setDraft(task)
+    }
   }, [task])
 
   const set = <K extends keyof Task>(key: K, value: Task[K]) => {
     dirtyRef.current = true
-    setDraft((d) => ({ ...d, [key]: value }))
+    // 同步更新 ref，保证紧随其后的失焦提交能读到最新值
+    const next = { ...draftRef.current, [key]: value }
+    draftRef.current = next
+    setDraft(next)
   }
 
   // 保存草稿：写入本机并清除脏标记
   const commit = (t: Task) => {
     dirtyRef.current = false
+    draftRef.current = t
     onSave(t)
   }
 
-  // 占位：确保 commit 定义在下方使用点之前
+  // 失焦提交：始终以 ref 中的最新草稿为准，避免旧闭包丢改动
+  const commitLatest = () => {
+    if (dirtyRef.current) commit(draftRef.current)
+  }
 
   // 导入本地 PDF：存进 IndexedDB；若已开启接续，同时上传到接续空间供其他设备取用
   const importPdf = async (file: File | undefined) => {
@@ -402,9 +520,9 @@ function TaskDetail({
         id: crypto.randomUUID(), kind: 'pdf', name: file.name,
         locator: { page: 1 }, fingerprint: fp, fileId,
       }
-      const next = [...draft.materials, m]
+      const next = [...draftRef.current.materials, m]
       set('materials', next)
-      commit({ ...draft, materials: next })
+      commit({ ...draftRef.current, materials: next })
 
       // 上传文件本体，让其他设备也能打开同一份材料
       if (pairing) {
@@ -420,9 +538,9 @@ function TaskDetail({
         id: crypto.randomUUID(), kind: 'pdf', name: file.name,
         locator: { page: 1 }, fingerprint: '',
       }
-      const next = [...draft.materials, m]
+      const next = [...draftRef.current.materials, m]
       set('materials', next)
-      commit({ ...draft, materials: next })
+      commit({ ...draftRef.current, materials: next })
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
@@ -463,12 +581,12 @@ function TaskDetail({
   // 阅读器翻页：自动回写材料页码与任务锚点（零输入的进度快照）
   const onPageChange = async (page: number) => {
     if (!reader) return
-    const nextMaterials = draft.materials.map((m) =>
+    const nextMaterials = draftRef.current.materials.map((m) =>
       m.id === reader.materialId ? { ...m, locator: { ...m.locator, page } } : m,
     )
     set('materials', nextMaterials)
     commit({
-      ...draft,
+      ...draftRef.current,
       materials: nextMaterials,
       progress: {
         ...draft.progress,
@@ -479,9 +597,9 @@ function TaskDetail({
   }
 
   const removeMaterial = async (m: Material) => {
-    const next = draft.materials.filter((x) => x.id !== m.id)
+    const next = draftRef.current.materials.filter((x) => x.id !== m.id)
     set('materials', next)
-    commit({ ...draft, materials: next })
+    commit({ ...draftRef.current, materials: next })
     if (m.fileId) await deleteFile(m.fileId)
   }
 
@@ -493,7 +611,7 @@ function TaskDetail({
             className="title-input"
             value={draft.title}
             onChange={(e) => set('title', e.target.value)}
-            onBlur={() => commit(draft)}
+            onBlur={() => commitLatest()}
             aria-label="任务名称"
             placeholder="任务名"
           />
@@ -511,7 +629,7 @@ function TaskDetail({
         <textarea
           value={draft.description}
           onChange={(e) => set('description', e.target.value)}
-          onBlur={() => commit(draft)}
+          onBlur={() => commitLatest()}
           placeholder="一句话说清这项任务是做什么的，方便你想起它"
           rows={2}
         />
@@ -543,13 +661,13 @@ function TaskDetail({
                   <input
                     value={m.name}
                     onChange={(e) => {
-                      const next = [...draft.materials]
+                      const next = [...draftRef.current.materials]
                       next[next.findIndex((x) => x.id === m.id)] = {
                         ...m, name: e.target.value, kind: inferMaterialKind(e.target.value),
                       }
                       set('materials', next)
                     }}
-                    onBlur={() => commit(draft)}
+                    onBlur={() => commitLatest()}
                     placeholder="材料名，如 机器学习导论.pdf"
                   />
                   <span className="kind-tag">{m.kind}</span>
@@ -565,8 +683,9 @@ function TaskDetail({
       <section className="block">
         <label className="block-label">断点备注</label>
         <textarea
-          value={task.progress.note}
-          onChange={(e) => void onProgress({ note: e.target.value })}
+          value={draft.progress.note}
+          onChange={(e) => set('progress', { ...draftRef.current.progress, note: e.target.value })}
+          onBlur={() => commitLatest()}
           placeholder="上次读到哪、卡在哪个地方、有哪个疑问——换设备后最需要的就是这句"
           rows={2}
         />
