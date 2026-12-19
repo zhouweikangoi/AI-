@@ -17,10 +17,10 @@ const typeInto = async (page, selector, text, index = 0) => {
   await el.click({ clickCount: 3 })
   await page.keyboard.press('Backspace')
   await el.type(text, { delay: 8 })
-  await page.evaluate((s) => {
+  await page.evaluate(({ s, i }) => {
     const els = [...document.querySelectorAll(s)]
-    els[els.length - 1]?.blur()
-  }, selector)
+    els[i]?.blur()
+  }, { s: selector, i: index })
   await sleep(400)
 }
 

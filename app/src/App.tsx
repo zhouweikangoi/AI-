@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DeviceKind, Material, Task } from './types'
 import { DEVICE_LABEL, emptyProgress, inferMaterialKind, newTask } from './types'
-import { deleteFile, deleteTask, fingerprint, getFile, listTasks, putFile, putTask } from './db'
-import { mergeTasks, type ConflictItem } from './merge'
+import { deleteFile, deleteTask, fingerprint, getFile, getTask, listTasks, putFile, putTask } from './db'
+import { mergeTasks } from './merge'
+import ConflictPanel from './ConflictPanel'
+import {
+  applyChoice, conflictId, loadConflicts, mergeConflictList,
+  removeConflict, saveConflicts, type PendingConflict,
+} from './conflicts'
 import PdfReader from './PdfReader'
 import {
   base64ToBlob, countPending, loadBase, loadPairing, loadRevision,
@@ -32,7 +37,12 @@ export default function App() {
   const [notice, setNotice] = useState<Notice>(null)
   const [pairing, setPairing] = useState<Pairing | null>(() => loadPairing())
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('off')
-  const [conflicts, setConflicts] = useState<ConflictItem[]>([])
+  const [conflicts, setConflicts] = useState<PendingConflict[]>(() => loadConflicts())
+  // 同步流程需要读到最新的冲突列表（useCallback 闭包），用 ref 镜像
+  const conflictsRef = useRef<PendingConflict[]>(conflicts)
+  useEffect(() => {
+    conflictsRef.current = conflicts
+  }, [conflicts])
   const [codeInput, setCodeInput] = useState('')
   const [online, setOnline] = useState(navigator.onLine)
   const [lastSync, setLastSync] = useState<string>('')
@@ -44,6 +54,7 @@ export default function App() {
   const joiningRef = useRef(false)
   // 用 ref 记录跨异步边界的同步状态，避免闭包读到旧值
   const isOfflineRef = useRef(false)
+  const resolvingRef = useRef(false)
   const wasOfflineRef = useRef(false)
   const queuedRef = useRef(0)
 
@@ -87,6 +98,8 @@ export default function App() {
   // 本地 revision 与服务端错位，之后每次推送都会被 409 拒绝，形成永久失联。
   const doSync = useCallback(async (p: Pairing) => {
     if (syncLock.current) return
+    // 正在处理冲突：等处理完再同步，避免远端版抢在用户裁决前被采纳
+    if (resolvingRef.current) return
     syncLock.current = true
     setSyncStatus('syncing')
     try {
@@ -116,20 +129,48 @@ export default function App() {
         setPending(0)
       } else {
         // 本地有改动：以服务端当前 revision 为基线推送，冲突时自动合并重试
-        const result = mergeTasks(base, local, remote.tasks)
+        // 未解决的冲突字段不得自动采纳远端值——用户还没做选择，改动不能被悄悄覆盖
+        const pendingFields = new Set(conflictsRef.current.map((c) => `${c.taskId}:${c.field}`))
+        const result = mergeTasks(base, local, remote.tasks, pendingFields)
         const remoteChanged = remote.revision !== loadRevision()
-        const merged = remoteChanged ? result.tasks : local
+        // 推送用 pushTasks：冲突字段沿用远端版本，用户确认前服务端保持原样。
+        // 只要还有未解决的冲突，就必须走 pushTasks——否则会用本地版覆盖服务端。
+        const hasPending = result.conflicts.length > 0
+        const merged = (remoteChanged || hasPending) ? result.pushTasks : local
 
         const out = await syncApi.pushWithRetry(
           p.code, p.token, remote.revision, merged,
-          (r) => mergeTasks(base, local, r.tasks).tasks,
+          (r) => mergeTasks(base, local, r.tasks, pendingFields).pushTasks,
         )
 
-        await applyTasks(out.tasks, local)
-        saveBase(out.tasks)
+        // 本地保留自己的版本（冲突字段），等服务端版本与用户选择
+        await applyTasks(result.tasks, local)
+        // 基线用 baseTasks：冲突字段保留祖先值，保证下一轮仍能检出冲突
+        saveBase(result.baseTasks)
         saveRevision(out.revision)
-        setConflicts(remoteChanged ? result.conflicts : [])
-        setSyncStatus(result.conflicts.length && remoteChanged ? 'conflict' : 'idle')
+
+        // 记录新冲突：与已有冲突合并持久化，用户不处理就一直挂着
+        if (remoteChanged && result.conflicts.length) {
+          const incoming: PendingConflict[] = result.conflicts.map((c) => ({
+            id: conflictId(c.taskId, c.field),
+            taskId: c.taskId,
+            taskTitle: c.taskTitle,
+            field: c.field,
+            fieldLabel: c.fieldLabel,
+            localValue: c.local,
+            remoteValue: c.remote,
+            detectedAt: new Date().toISOString(),
+          }))
+          const next = mergeConflictList(conflictsRef.current, incoming)
+          conflictsRef.current = next
+          saveConflicts(next)
+          setConflicts(next)
+          setSyncStatus('conflict')
+        } else if (remoteChanged) {
+          setSyncStatus('idle')
+        } else {
+          setSyncStatus('idle')
+        }
         const remain = countPending(out.tasks, out.tasks)
         setPending(remain)
         if (wasOfflineRef.current && remain === 0) {
@@ -278,14 +319,28 @@ export default function App() {
       // 加入他人空间：先拉取远端作为基线，本地独有任务会在下次同步中合并上传，不会覆盖对方
       const remote = await syncApi.pull(p.code)
       const local = await listTasks()
-      const merged = mergeTasks([], local, remote.tasks)
+      const pendingFields = new Set(conflictsRef.current.map((c) => `${c.taskId}:${c.field}`))
+      const merged = mergeTasks([], local, remote.tasks, pendingFields)
       await applyTasks(merged.tasks, local)
       saveBase(merged.tasks)
       saveRevision(remote.revision)
       savePairing(p)
       await refresh()
       setPairing(p)
-      setConflicts(merged.conflicts)
+      // 加入他人的空间时，若本地任务与远端同名字段不同，交由用户确认
+      if (merged.conflicts.length) {
+        const incoming: PendingConflict[] = merged.conflicts.map((c) => ({
+          id: conflictId(c.taskId, c.field),
+          taskId: c.taskId, taskTitle: c.taskTitle,
+          field: c.field, fieldLabel: c.fieldLabel,
+          localValue: c.local, remoteValue: c.remote,
+          detectedAt: new Date().toISOString(),
+        }))
+        const next = mergeConflictList(conflictsRef.current, incoming)
+        conflictsRef.current = next
+        saveConflicts(next)
+        setConflicts(next)
+      }
       setNotice({ kind: 'ok', text: '已加入，任务正在同步' })
     } catch (e) {
       setNotice({ kind: 'err', text: e instanceof Error ? e.message : '加入失败' })
@@ -298,6 +353,67 @@ export default function App() {
   const handleUnpair = () => {
     savePairing(null); setPairing(null); setConflicts([]); setSyncStatus('off')
     setNotice({ kind: 'ok', text: '已退出接续，任务仍保存在本机' })
+  }
+
+  // 强制推送当前本地状态：用于冲突处理——用户的选择就是最终裁决，
+  // 不能再经过合并逻辑（否则冲突字段又会被远端值覆盖）。
+  const forcePush = useCallback(async (p: Pairing) => {
+    const local = await listTasks()
+    const remote = await syncApi.pull(p.code)
+    const out = await syncApi.pushWithRetry(p.code, p.token, remote.revision, local, () => local)
+    saveBase(local)
+    saveRevision(out.revision)
+    await refresh()
+  }, [refresh])
+
+  // 用户对冲突做出选择：把选定版本写回本机，并解除该字段的锁定
+  const handleResolveConflict = async (
+    conflict: PendingConflict,
+    choice: 'local' | 'remote' | 'custom',
+    custom?: unknown,
+  ) => {
+    const task = await getTask(conflict.taskId)
+    if (!task) return
+    // 处理期间阻止常规同步介入（远端版会在推送前被自动采纳回来）。
+    // 若同步正在进行则等待其结束，不能丢弃用户的操作。
+    resolvingRef.current = true
+    try {
+      while (syncLock.current) await new Promise((r) => setTimeout(r, 60))
+      syncLock.current = true
+      try {
+        const updated = applyChoice(task, conflict, choice, custom)
+        await putTask(updated)
+
+        // 同步基线也要更新到选定版本，否则下一轮合并还会把这次选择判成新冲突
+        const base = loadBase()
+        const nextBase = base.map((t) => (t.id === updated.id ? updated : t))
+        if (!nextBase.some((t) => t.id === updated.id)) nextBase.push(updated)
+        saveBase(nextBase)
+
+        const next = removeConflict(conflictsRef.current, conflict.id)
+        conflictsRef.current = next
+        saveConflicts(next)
+        setConflicts(next)
+        await refresh()
+
+        // 用户的裁决直接生效：把选定结果推给另一台设备
+        if (pairing) {
+          await forcePush(pairing)
+        }
+        setNotice({ kind: 'ok', text: `已按你的选择处理「${conflict.fieldLabel}」` })
+      } finally {
+        syncLock.current = false
+      }
+    } catch {
+      setNotice({ kind: 'err', text: '处理冲突时出错，请稍后重试' })
+    } finally {
+      resolvingRef.current = false
+    }
+  }
+
+  // "先不处理"：保留冲突，继续挂着等用户有空再决定
+  const handleDismissConflict = () => {
+    setNotice({ kind: 'ok', text: '这条先放着，等你有空再决定——在此之前不会被覆盖' })
   }
 
   return (
@@ -382,17 +498,11 @@ export default function App() {
         </section>
       )}
 
-      {conflicts.length > 0 && (
-        <section className="conflict-bar">
-          <div className="conflict-head">两台设备改了同一处，已保留本机版本：</div>
-          <ul>
-            {conflicts.slice(0, 4).map((c, i) => (
-              <li key={i}>{c.taskTitle} · {c.field}</li>
-            ))}
-          </ul>
-          <button className="btn small" onClick={() => setConflicts([])}>知道了</button>
-        </section>
-      )}
+      <ConflictPanel
+        conflicts={conflicts}
+        onResolve={(c, choice, custom) => void handleResolveConflict(c, choice, custom)}
+        onDismiss={() => handleDismissConflict()}
+      />
 
       <div className="layout">
         <aside className="panel sidebar">
@@ -505,6 +615,20 @@ function TaskDetail({
   const commitLatest = () => {
     if (dirtyRef.current) commit(draftRef.current)
   }
+
+  // 即时保存：输入过程中就落库（节流），避免用户改完直接切走导致丢失。
+  // 用于描述、断点备注这类"边写边存"的长文本。
+  const saveTimer = useRef<number | null>(null)
+  const saveSoon = () => {
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null
+      if (dirtyRef.current) commit(draftRef.current)
+    }, 300)
+  }
+  useEffect(() => () => {
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
+  }, [])
 
   // 导入本地 PDF：存进 IndexedDB；若已开启接续，同时上传到接续空间供其他设备取用
   const importPdf = async (file: File | undefined) => {
@@ -628,7 +752,7 @@ function TaskDetail({
         <label className="block-label">描述</label>
         <textarea
           value={draft.description}
-          onChange={(e) => set('description', e.target.value)}
+          onChange={(e) => { set('description', e.target.value); saveSoon() }}
           onBlur={() => commitLatest()}
           placeholder="一句话说清这项任务是做什么的，方便你想起它"
           rows={2}
@@ -684,7 +808,7 @@ function TaskDetail({
         <label className="block-label">断点备注</label>
         <textarea
           value={draft.progress.note}
-          onChange={(e) => set('progress', { ...draftRef.current.progress, note: e.target.value })}
+          onChange={(e) => { set('progress', { ...draftRef.current.progress, note: e.target.value }); saveSoon() }}
           onBlur={() => commitLatest()}
           placeholder="上次读到哪、卡在哪个地方、有哪个疑问——换设备后最需要的就是这句"
           rows={2}
