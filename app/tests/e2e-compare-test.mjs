@@ -39,17 +39,17 @@ try {
   await page.waitForSelector('.title-input', { timeout: 15000 })
   await sleep(600)
   await typeInto(page, '.title-input', '机器学习课程报告')
-  await typeInto(page, 'textarea', '读完第三章并整理结论', 0)
+  await typeInto(page, 'textarea:not(.note-area)', '读完第三章并整理结论', 0)
   const fi = await page.$('input[type=file][accept*="pdf"]')
   await fi.uploadFile(PDF)
   await sleep(2000)
-  await typeInto(page, 'textarea', '读到第 4 页，公式没懂', 1)
+  await typeInto(page, '.note-area', '读到第 4 页，公式没懂', 0)
   await sleep(1500)
 
   const real = await page.evaluate(() => ({
     title: document.querySelector('.title-input')?.value ?? '',
-    desc: document.querySelectorAll('textarea')[0]?.value ?? '',
-    note: document.querySelectorAll('textarea')[1]?.value ?? '',
+    desc: document.querySelector('.desc-area')?.value ?? '',
+    note: document.querySelector('.note-area')?.value ?? '',
     matName: document.querySelector('.material-name')?.textContent ?? '',
     matPage: document.querySelector('.material-page')?.textContent ?? '',
   }))
@@ -78,7 +78,6 @@ try {
         note: c.querySelector('.mini-note')?.textContent ?? '',
         materials: [...c.querySelectorAll('.mini-materials li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim()),
         buttons: [...c.querySelectorAll('.mini-primary, .mini-ghost')].map((b) => b.textContent.trim()),
-        bullets: [...c.querySelectorAll('.device-bullets li')].map((li) => li.textContent.trim()),
       })),
       matrixRows: document.querySelectorAll('.compare-matrix tbody tr').length,
       matrixHeader: [...document.querySelectorAll('.compare-matrix thead th')].map((t) => t.textContent.trim()),

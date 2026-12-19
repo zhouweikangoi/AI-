@@ -92,7 +92,7 @@ export default function AudioPanel({
   const togglePlay = useCallback(() => {
     const audio = audioRef.current
     if (!audio) return
-    if (audio.paused) void audio.play().catch(() => notify('err', '无法播放这段录音'))
+    if (audio.paused) void audio.play().catch(() => notify('err', '放不出来，换一段试试'))
     else audio.pause()
   }, [notify])
 
@@ -142,7 +142,7 @@ export default function AudioPanel({
 
   const runAiTranscribe = async () => {
     if (!asrConfigured(aiSettings)) {
-      notify('err', '请先在「模型设置」里填写 API Key 和语音转写模型')
+      notify('err', '先在「模型设置」填 Key 和转写模型')
       onOpenSettings?.()
       return
     }
@@ -150,7 +150,7 @@ export default function AudioPanel({
     try {
       const res = await transcribeAudio(aiSettings, blob, duration)
       commitSegments(res.segments)
-      notify('ok', `AI 转写完成，共 ${res.segments.length} 句，点击任意一句可回听原话`)
+      notify('ok', `转写好了，${res.segments.length} 句`)
     } catch (e) {
       notify('err', e instanceof Error ? e.message : 'AI 转写失败')
     } finally {
@@ -233,10 +233,10 @@ export default function AudioPanel({
               {activeSeg ? (
                 <>
                   <span className="audio-now-time">{formatSeconds(activeSeg.start)}</span>
-                  <span className="audio-now-text">{activeSeg.text || '（这一句还没有文字）'}</span>
+                  <span className="audio-now-text">{activeSeg.text || '这一句还没写字'}</span>
                 </>
               ) : (
-                <span className="audio-now-empty">点右侧任意一句转写，就会跳回那句话的原声</span>
+                <span className="audio-now-empty">点任意一句，回到那句话</span>
               )}
             </div>
 
@@ -266,11 +266,11 @@ export default function AudioPanel({
             </div>
 
             <div className="audio-controls">
-              <button className="btn small" onClick={() => skip(-5)}>« 5 秒</button>
+              <button className="btn small ghost" onClick={() => skip(-5)}>后退 5 秒</button>
               <button className="btn primary audio-play" onClick={togglePlay}>
-                {playing ? '⏸ 暂停' : '▶ 播放'}
+                {playing ? '暂停' : '播放'}
               </button>
-              <button className="btn small" onClick={() => skip(5)}>5 秒 »</button>
+              <button className="btn small ghost" onClick={() => skip(5)}>前进 5 秒</button>
             </div>
 
             <div className="audio-rate-row">
@@ -283,16 +283,14 @@ export default function AudioPanel({
                 >{r}x</button>
               ))}
             </div>
-
-            <p className="audio-tip">点击转写句即回听原话；播放器进度会作为断点随任务同步，换设备接着听。</p>
           </section>
 
           <section className="transcript-pane">
             <div className="transcript-head">
-              <span className="transcript-title">转写文字</span>
+              <span className="transcript-title">转写</span>
               <div className="transcript-tools">
-                <button className="btn small" onClick={addSegmentAtCurrent}>＋ 当前时间加一句</button>
-                <button className="btn small primary" onClick={() => void runAiTranscribe()} disabled={transcribing}>
+                <button className="btn small" onClick={addSegmentAtCurrent}>加一句</button>
+                <button className="btn small" onClick={() => void runAiTranscribe()} disabled={transcribing}>
                   {transcribing ? 'AI 转写中…' : 'AI 转写'}
                 </button>
               </div>
@@ -300,12 +298,7 @@ export default function AudioPanel({
 
             {segs.length === 0 ? (
               <div className="transcript-empty">
-                <p>这段录音还没有转写。</p>
-                <ul>
-                  <li>点「AI 转写」：用你在模型设置里配置的语音模型自动生成带时间点的转写；</li>
-                  <li>或边听边点「＋ 当前时间加一句」，手动记下重点原话；</li>
-                  <li>课堂录音时浏览器支持实时转写的话，转写已经在这里了。</li>
-                </ul>
+                <p>还没有转写</p>
               </div>
             ) : (
               <ul className="seg-list">
@@ -377,15 +370,20 @@ function SegItem({
 
   return (
     <li ref={registerRef} className={active ? 'seg-item active' : 'seg-item'}>
-      <button className="seg-time" onClick={onJump} title="点击从这句开始播放">
-        ▶ {formatSeconds(seg.start)}
+      <button
+        className="seg-time"
+        onClick={onJump}
+        title="从这句开始播放"
+        aria-label={`从 ${formatSeconds(seg.start)} 播放`}
+      >
+        {formatSeconds(seg.start)}
       </button>
       <textarea
         ref={ref}
         className="seg-text"
         rows={Math.max(1, Math.min(4, Math.ceil((text.length + 6) / 26)))}
         value={text}
-        placeholder="（这一句还没有文字，点击这里补记原话）"
+        placeholder="补一句"
         onFocus={() => { editedRef.current = true; onEditing() }}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}

@@ -9,6 +9,14 @@ const PDF = 'E:/python/project/人工智能挑战赛/新赛-软件创新大赛/s
 
 const log = (...a) => console.log('[精读验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const openPair = async (page) => {
+  await page.click('.status-btn')
+  await sleep(250)
+}
+const closePair = async (page) => {
+  await page.keyboard.press('Escape')
+  await sleep(200)
+}
 
 const waitFor = async (fn, timeout = 15000, interval = 200) => {
   const start = Date.now()
@@ -35,12 +43,14 @@ try {
   await A.goto(BASE, { waitUntil: 'networkidle2' })
 
   // 开启接续，便于最后验证批注/段落断点跨设备同步
+  await openPair(A)
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '开启接续')?.click()
   })
   await sleep(1800)
   const code = await A.evaluate(() => document.querySelector('.pair-title b')?.textContent.trim() ?? '')
   log('接续码:', code)
+  await closePair(A)
 
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.includes('新建'))?.click()
@@ -195,6 +205,7 @@ try {
   const B = await ctxB.newPage()
   await B.setViewport({ width: 1280, height: 900 })
   await B.goto(BASE, { waitUntil: 'networkidle2' })
+  await openPair(B)
   await B.evaluate((c) => {
     const inp = document.querySelector('.code-input')
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(inp, c)
@@ -204,6 +215,8 @@ try {
   await B.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '加入')?.click()
   })
+  await sleep(300)
+  await closePair(B)
   const bReady = await waitFor(async () => {
     const title = await B.evaluate(() => document.querySelector('.task-title')?.textContent ?? '')
     if (title !== '精读第三章') return null

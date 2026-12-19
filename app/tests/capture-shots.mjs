@@ -16,6 +16,14 @@ const OUT = `${ROOT}/screenshots`
 
 const log = (...a) => console.log('[截图]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const openPair = async (page) => {
+  await page.click('.status-btn')
+  await sleep(250)
+}
+const closePair = async (page) => {
+  await page.keyboard.press('Escape')
+  await sleep(200)
+}
 const waitFor = async (fn, timeout = 20000, interval = 250) => {
   const start = Date.now()
   while (Date.now() - start < timeout) {
@@ -67,21 +75,23 @@ try {
   await A.goto(BASE, { waitUntil: 'networkidle2' })
 
   // ===== 准备任务 =====
+  await openPair(A)
   await A.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '开启接续')?.click())
   await sleep(1800)
   const code = await A.evaluate(() => document.querySelector('.pair-title b')?.textContent.trim() ?? '')
   log('接续码:', code)
+  await closePair(A)
 
   await A.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('新建'))?.click())
   await A.waitForSelector('.title-input', { timeout: 15000 })
   await sleep(500)
   await typeInto(A, '.title-input', '机器学习课程报告')
-  await typeInto(A, 'textarea', '读完第三章，整理模型对比与结论', 0)
+  await typeInto(A, 'textarea:not(.note-area)', '读完第三章，整理模型对比与结论', 0)
   const fi = await A.$('input[type=file][accept*="pdf"]')
   await fi.uploadFile(PDF)
   await A.waitForSelector('.material-open', { timeout: 15000 })
   await sleep(1200)
-  await typeInto(A, 'textarea', '读到第 4 页，交叉熵那段公式没懂', 1)
+  await typeInto(A, '.note-area', '读到第 4 页，交叉熵那段公式没懂', 0)
   await sleep(1000)
 
   // ===== 04 精读批注 =====
@@ -246,7 +256,7 @@ try {
   await sleep(800)
   await A.evaluate(() => document.querySelector('.switch input')?.click())
   await sleep(2500)
-  await typeInto(A, 'textarea', '断网时补记：老师说要加实验部分', 0)
+  await typeInto(A, 'textarea:not(.note-area)', '断网时补记：老师说要加实验部分', 0)
   await sleep(1500)
   const appEl = await A.$('.app')
   if (appEl) await appEl.screenshot({ path: path.join(OUT, '02-断网续传.png') })
@@ -259,6 +269,7 @@ try {
   const B = await ctxB.newPage()
   await B.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 })
   await B.goto(BASE, { waitUntil: 'networkidle2' })
+  await openPair(B)
   await B.evaluate((c) => {
     const inp = document.querySelector('.code-input')
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(inp, c)
@@ -266,13 +277,15 @@ try {
   }, code)
   await sleep(300)
   await B.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '加入')?.click())
+  await sleep(300)
+  await closePair(B)
   await sleep(6000)
 
   await B.evaluate(() => document.querySelector('.switch input')?.click())
   await sleep(2000)
-  await typeInto(B, 'textarea', '我觉得结论有问题，得先补实验', 0)
+  await typeInto(B, 'textarea:not(.note-area)', '我觉得结论有问题，得先补实验', 0)
   await sleep(1200)
-  await typeInto(A, 'textarea', '第三章已读完，结论我认为成立', 0)
+  await typeInto(A, 'textarea:not(.note-area)', '第三章已读完，结论我认为成立', 0)
   await sleep(7000)
   await B.evaluate(() => document.querySelector('.switch input')?.click())
   await sleep(10000)

@@ -109,9 +109,9 @@ export default function Recorder({ onSaved, onClose }: Props) {
       rec.onerror = (e) => {
         const code = e.error ?? ''
         if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setSpeechHint('浏览器实时转写不可用（未授权或不可联网），录音会照常保存，之后可在面板里手动补转写或配置 AI 转写。')
+          setSpeechHint('实时转写用不了，录音照常保存')
         } else if (code !== 'no-speech' && code !== 'aborted') {
-          setSpeechHint('实时转写中断，录音不受影响；保存后可手动补转写或用 AI 转写。')
+          setSpeechHint('实时转写用不了，录音照常保存')
         }
       }
       rec.onend = () => {
@@ -123,7 +123,7 @@ export default function Recorder({ onSaved, onClose }: Props) {
       rec.start()
       speechRef.current = rec
     } catch {
-      setSpeechHint('实时转写启动失败，录音不受影响；保存后可手动补转写或用 AI 转写。')
+      setSpeechHint('实时转写用不了，录音照常保存')
     }
   }
 
@@ -147,7 +147,7 @@ export default function Recorder({ onSaved, onClose }: Props) {
       rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunksRef.current.push(e.data) }
       rec.onerror = () => {
         setPhase('error')
-        setErrMsg('录音过程中出错，请重试')
+        setErrMsg('录音中断了，再试一次')
         cleanupMedia()
       }
       rec.onstop = () => {
@@ -166,7 +166,7 @@ export default function Recorder({ onSaved, onClose }: Props) {
             await onSaved(material, blob)
           } catch (e) {
             setPhase('error')
-            setErrMsg(e instanceof Error ? e.message : '保存录音失败')
+            setErrMsg(e instanceof Error ? e.message : '没保存上，再试一次')
           }
         })()
       }
@@ -206,15 +206,15 @@ export default function Recorder({ onSaved, onClose }: Props) {
         setSpeechHint('')
         startSpeech()
       } else {
-        setSpeechHint('当前浏览器不支持实时语音转写，录音会正常保存；保存后可在面板里手动补转写，或配置 AI 转写。')
+        setSpeechHint('实时转写用不了，录音照常保存')
       }
     } catch (e) {
       cleanupMedia()
       const name = (e as { name?: string })?.name
       setPhase('error')
       setErrMsg(name === 'NotAllowedError'
-        ? '没有麦克风权限：请在浏览器地址栏允许使用麦克风后重试'
-        : `无法开始录音：${e instanceof Error ? e.message : '未知错误'}`)
+        ? '没拿到麦克风权限，在地址栏放开后重试'
+        : '没能开始录音')
     }
   }
 
@@ -244,10 +244,10 @@ export default function Recorder({ onSaved, onClose }: Props) {
   }
 
   return (
-    <div className="recorder-overlay" role="dialog" aria-label="课堂录音">
+    <div className="recorder-overlay" role="dialog" aria-label="录音">
       <div className="recorder-panel">
         <header className="recorder-head">
-          <span className="recorder-title">课堂录音</span>
+          <span className="recorder-title">录音</span>
           <button className="btn small danger" onClick={cancel}>取消</button>
         </header>
 
@@ -263,18 +263,18 @@ export default function Recorder({ onSaved, onClose }: Props) {
           </div>
 
           {phase === 'idle' && (
-            <p className="rec-hint">点「开始录音」，声音和转写会直接挂到当前任务上。</p>
+            <p className="rec-hint">声音会存到这项任务上</p>
           )}
           {phase === 'recording' && (
-            <p className="rec-hint">{supportsSpeech ? '正在录音并实时转写（中文）…' : '正在录音…'}</p>
+            <p className="rec-hint">{supportsSpeech ? '正在录音和转写…' : '正在录音…'}</p>
           )}
-          {phase === 'saving' && <p className="rec-hint">正在保存录音…</p>}
+          {phase === 'saving' && <p className="rec-hint">正在保存…</p>}
           {phase === 'error' && <p className="rec-error">{errMsg}</p>}
           {speechHint && phase !== 'idle' && <p className="rec-warn">{speechHint}</p>}
 
           {live.length > 0 && (
             <div className="rec-live">
-              <div className="rec-live-title">实时转写 · {live.length} 句</div>
+              <div className="rec-live-title">转写 · {live.length} 句</div>
               <ul>
                 {live.slice(-4).map((s) => (
                   <li key={s.id}><span className="rec-live-time">{formatSeconds(s.start)}</span>{s.text}</li>
@@ -283,25 +283,24 @@ export default function Recorder({ onSaved, onClose }: Props) {
             </div>
           )}
           {phase === 'recording' && live.length === 0 && supportsSpeech && (
-            <p className="rec-live-wait">转写会在说完一句话后出现…</p>
+            <p className="rec-live-wait">说完一句就会出现文字</p>
           )}
         </div>
 
         <footer className="recorder-foot">
           {phase === 'idle' && (
-            <button className="btn primary" onClick={() => void start()}>● 开始录音</button>
+            <button className="btn primary" onClick={() => void start()}>开始录音</button>
           )}
           {phase === 'recording' && (
-            <button className="btn primary danger" onClick={stop}>■ 停止并保存</button>
+            <button className="btn primary danger" onClick={stop}>停止并保存</button>
           )}
           {phase === 'saving' && <button className="btn primary" disabled>保存中…</button>}
           {phase === 'error' && (
             <>
               <button className="btn primary" onClick={() => void start()}>重试</button>
-              <button className="btn" onClick={onClose}>关闭</button>
+              <button className="btn" onClick={onClose}>取消</button>
             </>
           )}
-          <p className="rec-foot-hint">录音保存在本机，开启接续后会自动同步到其他设备；换设备可点击转写句回听原话。</p>
         </footer>
       </div>
     </div>

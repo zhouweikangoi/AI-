@@ -19,9 +19,6 @@ export default function ConflictPanel({ conflicts, onResolve, onDismiss }: Props
     <section className="conflict-panel">
       <div className="conflict-panel-head">
         <span className="conflict-panel-title">两台设备改了同一处</span>
-        <span className="conflict-panel-sub">
-          下面这些内容在你不在的时候被改过。系统不会替你决定，请选一个保留。
-        </span>
       </div>
 
       <ul className="conflict-list">
@@ -54,7 +51,7 @@ function ConflictRow({
 
       <div className="conflict-versions">
         <div className="version local">
-          <div className="version-label">这台设备上的</div>
+          <div className="version-label">这台</div>
           <div className="version-body">{describeValue(conflict.localValue)}</div>
           <button className="btn small primary" onClick={() => onResolve(conflict, 'local')}>
             保留这个
@@ -62,7 +59,7 @@ function ConflictRow({
         </div>
 
         <div className="version remote">
-          <div className="version-label">另一台设备上的</div>
+          <div className="version-label">另一台</div>
           <div className="version-body">{describeValue(conflict.remoteValue)}</div>
           <button className="btn small" onClick={() => onResolve(conflict, 'remote')}>
             用这个
@@ -91,8 +88,8 @@ function ConflictRow({
               </button>
             </>
           ) : (
-            <button className="btn small link" onClick={() => setEditing(true)}>
-              两个都不满意？手动改一下
+            <button className="btn small ghost" onClick={() => setEditing(true)}>
+              手动改一下
             </button>
           )}
         </div>

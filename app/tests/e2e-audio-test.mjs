@@ -9,6 +9,14 @@ const WAV = 'E:/python/project/人工智能挑战赛/新赛-软件创新大赛/s
 
 const log = (...a) => console.log('[录音验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const openPair = async (page) => {
+  await page.click('.status-btn')
+  await sleep(250)
+}
+const closePair = async (page) => {
+  await page.keyboard.press('Escape')
+  await sleep(200)
+}
 const waitFor = async (fn, timeout = 15000, interval = 200) => {
   const start = Date.now()
   while (Date.now() - start < timeout) {
@@ -47,12 +55,14 @@ try {
   A.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()) })
   await A.goto(BASE, { waitUntil: 'networkidle2' })
 
+  await openPair(A)
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '开启接续')?.click()
   })
   await sleep(1800)
   const code = await A.evaluate(() => document.querySelector('.pair-title b')?.textContent.trim() ?? '')
   log('接续码:', code)
+  await closePair(A)
 
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.includes('新建'))?.click()
@@ -99,7 +109,7 @@ try {
   await A.evaluate(() => document.querySelector('.seg-item .seg-time')?.click())
   await sleep(900)
   const st1 = await audioState(A)
-  const activeText = await A.$eval('.seg-item.active .seg-text', (el) => el.value).catch(() => 'NONE')
+  const activeText = await A.$eval('.seg-item.active .seg-text', (el) => el.value ?? el.textContent).catch(() => 'NONE')
   log('点第 1 句后:', JSON.stringify(st1), '高亮句:', activeText)
   if (!st1 || st1.t >= 2 || st1.paused) throw new Error('点转写句未跳播到原话')
   if (!String(activeText).includes('模型评估')) throw new Error('当前句高亮不对')
@@ -161,6 +171,7 @@ try {
   const B = await ctxB.newPage()
   await B.setViewport({ width: 390, height: 844 })
   await B.goto(BASE, { waitUntil: 'networkidle2' })
+  await openPair(B)
   await B.evaluate((c) => {
     const inp = document.querySelector('.code-input')
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(inp, c)
@@ -170,6 +181,8 @@ try {
   await B.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '加入')?.click()
   })
+  await sleep(300)
+  await closePair(B)
   const bRow = await waitFor(async () => {
     const text = await B.evaluate(() => document.querySelector('.material-open.audio')?.textContent ?? '')
     return text.includes('转写 2 句') ? text.replace(/\s+/g, ' ').trim() : null

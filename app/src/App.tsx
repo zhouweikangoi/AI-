@@ -18,7 +18,7 @@ import {
 type Notice = { kind: 'ok' | 'err'; text: string } | null
 type SyncStatus = 'off' | 'idle' | 'syncing' | 'error' | 'conflict' | 'offline'
 
-/** 离线事件：用于在界面上呈现"断网期间发生了什么、恢复后怎么处理的" */
+/** 离线事件：记录断网期间发生了什么、恢复后怎么处理（只在离线条里留最近 1 条） */
 interface OfflineEvent {
   id: string
   time: string
@@ -49,11 +49,16 @@ export default function App() {
   const [lastSync, setLastSync] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [simulatedOffline, setSimulatedOfflineState] = useState(false)
-  // 视图模式：实际界面 / 三端对照。用 hash 记录，演示时可另开标签页对照。
+  // 视图模式：实际界面 / 三端对照。用 hash 记录，方便另开标签页对照。
   const [view, setView] = useState<'work' | 'compare'>(() =>
     location.hash.includes('compare') ? 'compare' : 'work')
   const [pending, setPending] = useState(0)
   const [offlineLog, setOfflineLog] = useState<OfflineEvent[]>([])
+  const [pairOpen, setPairOpen] = useState(false)
+  const statusBtnRef = useRef<HTMLButtonElement>(null)
+  const popRef = useRef<HTMLDivElement>(null)
+  const openPairRef = useRef<HTMLButtonElement>(null)
+  const copyCodeRef = useRef<HTMLButtonElement>(null)
   const syncLock = useRef(false)
   const joiningRef = useRef(false)
   // 用 ref 记录跨异步边界的同步状态，避免闭包读到旧值
@@ -78,7 +83,7 @@ export default function App() {
     setOfflineLog((prev) => [
       { id: crypto.randomUUID(), time: new Date().toLocaleTimeString('zh-CN'), kind, text },
       ...prev,
-    ].slice(0, 12))
+    ].slice(0, 4))
   }, [])
 
   const refresh = useCallback(async () => {
@@ -110,6 +115,43 @@ export default function App() {
     const t = setTimeout(() => setNotice(null), 3200)
     return () => clearTimeout(t)
   }, [notice])
+
+  /* ---------- 接续浮层：开合 / Esc / 点外部 / 焦点管理 ---------- */
+  const closePair = useCallback((focusBack = false) => {
+    setPairOpen(false)
+    if (focusBack) window.requestAnimationFrame(() => statusBtnRef.current?.focus())
+  }, [])
+
+  useEffect(() => {
+    if (!pairOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        closePair(true)
+      }
+    }
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null
+      if (!t) return
+      if (popRef.current?.contains(t)) return
+      if (statusBtnRef.current?.contains(t)) return
+      setPairOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown)
+    }
+  }, [pairOpen, closePair])
+
+  // 打开时焦点落第一项：未开启 → 开启接续；已开启 → 复制
+  useEffect(() => {
+    if (!pairOpen) return
+    const target = pairing ? copyCodeRef.current : openPairRef.current
+    target?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairOpen])
 
   // 后台自动同步。
   // 关键：推送基线必须用服务端当前 revision，不能用本地缓存值——否则一旦错过一次更新，
@@ -222,7 +264,7 @@ export default function App() {
         setPending(remain)
         if (wasOfflineRef.current && remain === 0) {
           // 从离线恢复并补齐同步：明确告诉用户断网期间的改动已经送出去了
-          pushEvent('synced', `网络恢复，${queuedRef.current} 项离线期间的改动已自动同步`)
+          pushEvent('synced', `已补传 ${queuedRef.current} 项`)
           queuedRef.current = 0
         }
         await refresh()
@@ -262,10 +304,10 @@ export default function App() {
     if (prev === isOffline) return
     if (isOffline) {
       wasOfflineRef.current = true
-      pushEvent('local', '已断网：你的记录会保存在本机，恢复网络后自动同步')
+      pushEvent('local', '已离线，改动存本机')
     } else if (wasOfflineRef.current) {
       wasOfflineRef.current = false
-      pushEvent('restored', '网络已恢复，正在自动补同步…')
+      pushEvent('restored', '网络回来了，正在补同步')
       if (pairing) void doSync(pairing)
     }
   }, [isOffline, pushEvent, pairing, doSync])
@@ -316,7 +358,7 @@ export default function App() {
     setPending(n)
     if (n > 0 && isOfflineRef.current) {
       queuedRef.current = n
-      pushEvent('queued', `离线中：又改了 ${n} 处，已排队等待同步`)
+      pushEvent('queued', `离线中 · ${n} 项待同步`)
     }
   }, [pushEvent])
 
@@ -349,7 +391,7 @@ export default function App() {
       await refreshPending()
       if (pairing) scheduleSync(pairing)
     } catch (e) {
-      setNotice({ kind: 'err', text: `创建失败：${e instanceof Error ? e.message : '未知错误'}` })
+      setNotice({ kind: 'err', text: `没建成任务：${e instanceof Error ? e.message : '未知错误'}` })
     }
   }
 
@@ -360,7 +402,6 @@ export default function App() {
     await putTask({ ...t, deleted: true, updatedAt: new Date().toISOString() })
     await refresh()
     await refreshPending()
-    setNotice({ kind: 'ok', text: '任务已删除' })
     if (pairing) scheduleSync(pairing)
   }
 
@@ -374,9 +415,9 @@ export default function App() {
       savePairing(p)
       await refresh()
       setPairing(p)
-      setNotice({ kind: 'ok', text: `接续码 ${p.code} 已生成，在其他设备输入它即可自动接续` })
+      setNotice({ kind: 'ok', text: `接续码 ${p.code}` })
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : '创建失败' })
+      setNotice({ kind: 'err', text: e instanceof Error ? e.message : '建不了接续' })
     } finally {
       joiningRef.current = false
       setBusy(false)
@@ -385,7 +426,7 @@ export default function App() {
 
   const handlePairJoin = async () => {
     const code = codeInput.trim()
-    if (!/^\d{6}$/.test(code)) { setNotice({ kind: 'err', text: '请输入 6 位数字接续码' }); return }
+    if (!/^\d{6}$/.test(code)) { setNotice({ kind: 'err', text: '接续码是 6 位数字' }); return }
     setBusy(true)
     joiningRef.current = true
     try {
@@ -415,7 +456,7 @@ export default function App() {
         saveConflicts(next)
         setConflicts(next)
       }
-      setNotice({ kind: 'ok', text: '已加入，任务正在同步' })
+      setNotice({ kind: 'ok', text: '已加入，正在同步' })
     } catch (e) {
       setNotice({ kind: 'err', text: e instanceof Error ? e.message : '加入失败' })
     } finally {
@@ -426,7 +467,7 @@ export default function App() {
 
   const handleUnpair = () => {
     savePairing(null); setPairing(null); setConflicts([]); setSyncStatus('off')
-    setNotice({ kind: 'ok', text: '已退出接续，任务仍保存在本机' })
+    setNotice({ kind: 'ok', text: '已退出接续' })
   }
 
   // 强制推送当前本地状态：用于冲突处理——用户的选择就是最终裁决，
@@ -474,12 +515,12 @@ export default function App() {
         if (pairing) {
           await forcePush(pairing)
         }
-        setNotice({ kind: 'ok', text: `已按你的选择处理「${conflict.fieldLabel}」` })
+        setNotice({ kind: 'ok', text: '已按你的选择改好' })
       } finally {
         syncLock.current = false
       }
     } catch {
-      setNotice({ kind: 'err', text: '处理冲突时出错，请稍后重试' })
+      setNotice({ kind: 'err', text: '没保存上，再试一次' })
     } finally {
       resolvingRef.current = false
     }
@@ -487,104 +528,130 @@ export default function App() {
 
   // "先不处理"：保留冲突，继续挂着等用户有空再决定
   const handleDismissConflict = () => {
-    setNotice({ kind: 'ok', text: '这条先放着，等你有空再决定——在此之前不会被覆盖' })
+    setNotice({ kind: 'ok', text: '先放着，不会被覆盖' })
   }
+
+  const copyPairCode = () => {
+    if (!pairing) return
+    navigator.clipboard?.writeText(pairing.code).then(
+      () => setNotice({ kind: 'ok', text: '已复制' }),
+      () => setNotice({ kind: 'err', text: '复制失败，手动选文本' }),
+    )
+  }
+
+  const statusText = statusTextOf(syncStatus, pairing, pending, conflicts.length)
+  const statusTone = statusToneOf(syncStatus, pairing, pending, conflicts.length)
 
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark">接</span>
-          <div>
-            <h1>学习接续助手</h1>
-            <p>换设备继续做，不用重新找</p>
-          </div>
+        <div className="brand" aria-label="继续：换设备接着做，不用重新找" title="换设备接着做，不用重新找">
+          <span className="brand-mark" aria-hidden="true">继</span>
+          <h1>继续</h1>
         </div>
         <div className="header-right">
-          <div className="view-switch" role="tablist" aria-label="视图切换">
-            <button
-              className={view === 'work' ? 'vs-btn active' : 'vs-btn'}
-              onClick={() => { location.hash = 'work'; setView('work') }}
-            >
-              实际界面
-            </button>
-            <button
-              className={view === 'compare' ? 'vs-btn active' : 'vs-btn'}
-              onClick={() => { location.hash = 'compare'; setView('compare') }}
-            >
-              三端对照
-            </button>
-          </div>
-          <span className={`net-chip ${isOffline ? 'off' : 'on'}`}>
-            {isOffline ? '○ 离线中，本地照用' : '● 在线'}
-          </span>
+          <button
+            ref={statusBtnRef}
+            type="button"
+            className={`status-btn ${statusTone}`}
+            aria-haspopup="dialog"
+            aria-expanded={pairOpen}
+            aria-label={`接续：${statusText}`}
+            onClick={() => setPairOpen((v) => !v)}
+          >
+            <span className="status-dot" aria-hidden="true" />
+            <span>{statusText}</span>
+          </button>
         </div>
       </header>
 
-      {notice && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
-
-      <section className="syncbar">
-        <div className="sync-left">
-          {!pairing ? (
-            <>
-              <span className="pair-title">开启接续后，任务会在你的设备间自动同步</span>
-              <button className="btn primary small" onClick={() => void handlePairCreate()} disabled={busy}>开启接续</button>
-              <span className="pair-or">已有接续码？</span>
-              <input
-                className="code-input" inputMode="numeric" maxLength={6} placeholder="6 位数字"
-                value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
-              />
-              <button className="btn small" onClick={() => void handlePairJoin()} disabled={busy}>加入</button>
-            </>
-          ) : (
-            <>
-              <span className="pair-title">接续码 <b>{pairing.code}</b></span>
-              <button className="btn small" onClick={() => void navigator.clipboard?.writeText(pairing.code)}>复制</button>
-              <span className={`sync-state ${syncStatus}`}>{syncLabel(syncStatus)}{lastSync ? ` · ${lastSync}` : ''}</span>
-              {pending > 0 && <span className="pending-chip">{pending} 项待同步</span>}
-              <span className="pair-hint">在其他设备输入此码即可接续</span>
-              <button className="btn small danger" onClick={handleUnpair}>退出</button>
-            </>
-          )}
-        </div>
-
-        <div className="demo-switch">
-          <span className="demo-label">演示</span>
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={simulatedOffline}
-              onChange={(e) => {
-                const v = e.target.checked
-                setSimulatedOffline(v)
-                setSimulatedOfflineState(v)
-              }}
-            />
-            <span className="switch-track"><span className="switch-thumb" /></span>
-            <span className="switch-text">模拟断网</span>
-          </label>
-        </div>
-      </section>
-
-      {isOffline && (
-        <section className="offline-banner">
-          <div className="offline-title">当前处于离线状态</div>
-          <div className="offline-desc">
-            你可以照常阅读 PDF、记录断点、修改任务。所有改动都保存在本机
-            {pending > 0 && <>，当前有 <b>{pending}</b> 项改动排队等待同步</>}。
-            网络恢复后会自动补上，不需要你手动操作。
+      <div
+        ref={popRef}
+        className={pairOpen ? 'pairing-pop is-open' : 'pairing-pop'}
+        role="dialog"
+        aria-label="接续"
+      >
+          <div className="pair-head">
+            <span className="pair-head-title">换设备接着做</span>
+            <button type="button" className="icon-btn" onClick={() => closePair(true)} aria-label="关闭">×</button>
           </div>
-          {offlineLog.length > 0 && (
-            <ul className="offline-log">
-              {offlineLog.slice(0, 4).map((e) => (
-                <li key={e.id} className={`log-${e.kind}`}>
-                  <span className="log-time">{e.time}</span>{e.text}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+
+          <div className={pairing ? 'pair-branch is-hidden' : 'pair-branch'}>
+            <button ref={openPairRef} type="button" className="btn primary" onClick={() => void handlePairCreate()} disabled={busy}>
+              开启接续
+            </button>
+            <div className="pair-divider" />
+            <div className="pair-join-row">
+              <input
+                className="code-input"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="6 位接续码"
+                aria-label="接续码"
+                value={codeInput}
+                onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
+                onKeyDown={(e) => { if (e.key === 'Enter') void handlePairJoin() }}
+              />
+              <button type="button" className="btn" onClick={() => void handlePairJoin()} disabled={busy}>加入</button>
+            </div>
+          </div>
+
+          <div className={pairing ? 'pair-branch' : 'pair-branch is-hidden'}>
+            <div className="pair-code-row">
+              <span className="pair-title">接续码 <b>{pairing?.code ?? ''}</b></span>
+              <button ref={copyCodeRef} type="button" className="btn small ghost" onClick={copyPairCode}>复制</button>
+            </div>
+            <div className="pair-sync-row">
+              <span className={`sync-state ${syncStatus}`}>
+                {syncLabel(syncStatus)}{pairing && lastSync ? ` · ${lastSync}` : ''}
+              </span>
+              <span className={pending > 0 ? 'pending-chip' : 'pending-chip is-zero'}>{pending} 项待同步</span>
+            </div>
+            <div className="pair-exit-row">
+              <button type="button" className="btn small ghost danger" onClick={handleUnpair}>退出接续</button>
+            </div>
+          </div>
+
+          <div className="pair-foot">
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={simulatedOffline}
+                onChange={(e) => {
+                  const v = e.target.checked
+                  setSimulatedOffline(v)
+                  setSimulatedOfflineState(v)
+                }}
+              />
+              <span className="switch-track"><span className="switch-thumb" /></span>
+              <span className="switch-text">模拟断网</span>
+            </label>
+          </div>
+      </div>
+
+      {notice && (
+        <div
+          className={notice.kind === 'err' ? 'notice err' : 'notice ok'}
+          role={notice.kind === 'err' ? 'alert' : 'status'}
+          onClick={() => setNotice(null)}
+        >
+          {notice.text}
+        </div>
       )}
+
+      <section className={isOffline ? 'offline-banner' : 'offline-banner is-hidden'} aria-live="polite">
+        <span className="offline-title">
+          离线中，改动已存本机{pending > 0 ? `（${pending} 项待同步）` : ''}
+        </span>
+        <span className="offline-desc" />
+        <ul className="offline-log">
+          {offlineLog.slice(0, 1).map((e) => (
+            <li key={e.id} className={`log-${e.kind}`}>
+              <span className="log-time">{e.time}</span>{e.text}
+            </li>
+          ))}
+        </ul>
+      </section>
 
       <ConflictPanel
         conflicts={conflicts}
@@ -596,15 +663,24 @@ export default function App() {
         <aside className="panel sidebar">
           <div className="panel-head">
             <span>我的任务</span>
-            <button className="btn small primary" onClick={() => void handleCreate()}>＋ 新建</button>
+            <button type="button" className="btn small" onClick={() => void handleCreate()}>新建</button>
           </div>
-          {tasks.length === 0 && <p className="empty">还没有任务。点「＋ 新建」开始。</p>}
+          {tasks.length === 0 && <p className="empty small" style={{ padding: '10px 14px' }}>还没有任务</p>}
           <ul className="task-list">
             {tasks.filter((t) => !t.deleted).map((t) => (
               <li
                 key={t.id}
                 className={t.id === selectedId ? 'task-item active' : 'task-item'}
+                role="button"
+                tabIndex={0}
+                aria-pressed={t.id === selectedId}
                 onClick={() => setSelectedId(t.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setSelectedId(t.id)
+                  }
+                }}
               >
                 <div className="task-title">{t.title}</div>
                 {t.progress.note && <div className="task-note">{t.progress.note}</div>}
@@ -620,26 +696,24 @@ export default function App() {
                 task={selected}
                 onUseDevice={(kind) => {
                   // 跳到对应设备的实际界面：改变视口宽度即可触发响应式切换
-                  const w = kind === 'phone' ? 390 : kind === 'tablet' ? 820 : 1440
                   window.open(`${location.pathname}#work`, '_blank')
-                  setNotice({ kind: 'ok', text: `已在新标签页打开（建议把窗口宽度调成 ${w}px 体验${kind === 'phone' ? '手机' : kind === 'tablet' ? '平板' : '电脑'}视图）` })
+                  void kind
                 }}
               />
             ) : (
               <div className="placeholder">
                 <h2>先选一个任务</h2>
-                <p>左边选一个任务，就能看到它在三种设备上的样子。</p>
               </div>
             )
           ) : !selected ? (
             <div className="placeholder">
-              <h2>选一个任务</h2>
-              <p>左边新建或选择一个任务继续。</p>
+              <h2>开始第一个任务</h2>
             </div>
           ) : (
             <TaskDetail
               task={selected}
               pairing={pairing}
+              demotePrimary={conflicts.length > 0 || pairOpen}
               notify={(kind, text) => setNotice({ kind, text })}
               onSave={(next) => { void mutate(next) }}
               onDelete={() => void handleDelete(selected.id)}
@@ -649,10 +723,23 @@ export default function App() {
       </div>
 
       <footer className="footer">
-        <span className="footer-hint">
-          任务保存在本机，联网时自动同步到其他设备；断网也能正常记录。
-        </span>
-        <span className="offline-badge">● 离线可用</span>
+        <span className="footer-brand">继续 · 本地优先</span>
+        <div className="footer-actions">
+          <button
+            type="button"
+            className={view === 'work' ? 'vs-btn active' : 'vs-btn'}
+            onClick={() => { location.hash = 'work'; setView('work') }}
+          >
+            实际界面
+          </button>
+          <button
+            type="button"
+            className={view === 'compare' ? 'vs-btn active' : 'vs-btn'}
+            onClick={() => { location.hash = 'compare'; setView('compare') }}
+          >
+            三端对照
+          </button>
+        </div>
       </footer>
     </div>
   )
@@ -660,8 +747,28 @@ export default function App() {
 
 function syncLabel(s: SyncStatus): string {
   return {
-    off: '未开启', idle: '已同步', syncing: '同步中…',
-    error: '同步失败（本地仍可用）', conflict: '有冲突待确认',
-    offline: '离线中，等待恢复',
+    off: '未开启接续', idle: '已同步', syncing: '同步中…',
+    error: '同步失败', conflict: '有冲突待确认', offline: '离线中',
   }[s]
+}
+
+function statusTextOf(s: SyncStatus, pairing: Pairing | null, pending: number, conflicts: number): string {
+  if (!pairing) return '未开启接续'
+  if (conflicts > 0) return `${conflicts} 条等你决定`
+  switch (s) {
+    case 'idle': return pending > 0 ? `待同步 ${pending}` : '已同步'
+    case 'syncing': return '同步中…'
+    case 'offline': return pending > 0 ? `离线 · ${pending} 项待同步` : '离线'
+    case 'error': return '同步失败'
+    default: return '已同步'
+  }
+}
+
+function statusToneOf(s: SyncStatus, pairing: Pairing | null, pending: number, conflicts: number): string {
+  if (!pairing) return 'off'
+  if (conflicts > 0) return 'wait'
+  if (s === 'error') return 'danger'
+  if (s === 'syncing') return 'syncing'
+  if (s === 'offline' || (s === 'idle' && pending > 0)) return 'wait'
+  return 'ok'
 }

@@ -60,7 +60,7 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
       body: JSON.stringify(body),
     })
   } catch {
-    throw new Error('无法连接同步服务（AI 请求由本地服务转发）')
+    throw new Error('连不上同步服务')
   }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error((data as { error?: string }).error || `请求失败（${res.status}）`)
@@ -231,9 +231,9 @@ export function describeTaskState(task: Task): string {
     if (anchor.page) parts.push(`第 ${anchor.page} 页`)
     if (anchor.paragraph != null) parts.push(`第 ${anchor.paragraph + 1} 段`)
     if (anchor.timestamp != null) parts.push(formatSeconds(anchor.timestamp))
-    if (parts.length) lines.push(`当前断点：${parts.join(' ')}`)
+    if (parts.length) lines.push(`上次做到：${parts.join(' ')}`)
   }
-  if (task.progress.note.trim()) lines.push(`断点备注：${task.progress.note.trim()}`)
+  if (task.progress.note.trim()) lines.push(`备注：${task.progress.note.trim()}`)
   if (task.materials.length) {
     lines.push(`材料（${task.materials.length} 份）：${task.materials.map((m) => {
       const extra: string[] = []
@@ -259,28 +259,28 @@ export function heuristicSteps(task: Task): string[] {
   const m = anchor ? task.materials.find((x) => x.id === anchor.materialId) : undefined
   if (anchor && m) {
     if (anchor.timestamp != null) steps.push(`从《${m.name}》${formatSeconds(anchor.timestamp)} 处继续听，补全这一段的转写`)
-    else steps.push(`打开《${m.name}》${anchor.page ? `第 ${anchor.page} 页` : ''}${anchor.paragraph != null ? ` 第 ${anchor.paragraph + 1} 段` : ''}，从断点处继续`)
+    else steps.push(`打开《${m.name}》${anchor.page ? `第 ${anchor.page} 页` : ''}${anchor.paragraph != null ? ` 第 ${anchor.paragraph + 1} 段` : ''}，从上次做到的地方继续`)
   } else if (task.materials.length) {
     steps.push(`从《${task.materials[0].name}》开始，读到哪记到哪`)
   } else {
-    steps.push('先把要用的 PDF 或课堂录音加进来')
+    steps.push('先把要用的 PDF 或录音加进来')
   }
   const liveAnns = (task.annotations ?? []).filter((a) => !a.deleted)
   if (liveAnns.some((a) => a.kind === 'note' && !a.note) || liveAnns.length === 0 && task.materials.some((x) => x.kind === 'pdf')) {
-    steps.push('给刚标出的重点补一句自己的批注，说明它为什么重要')
+    steps.push('给刚标出的重点补一句批注，说明它为什么重要')
   }
   if (task.materials.some((x) => x.kind === 'audio')) {
     steps.push('回听录音里标了疑问的片段，把没听懂的地方改成一条待核查疑问')
   }
   if (task.questions.length) steps.push(`复核 ${task.questions.length} 条待核查疑问，能解决的划掉`)
-  steps.push('整理本阶段笔记，用一句话更新断点备注')
+  steps.push('整理本阶段笔记，用一句话更新备注')
   return steps.slice(0, 3)
 }
 
 /** 让模型基于任务现场给出可执行的 3 件下一步 */
 export async function generateSteps(settings: AiSettings, task: Task, contextSources: SourceRef[]): Promise<string[]> {
   const sys = [
-    '你是一个学习接续助手。学生刚在另一台设备上继续这项学习任务，你需要根据任务现场给出接下来最值得做的 3 件事。',
+    '你是「继续」里的学习助手。学生刚在另一台设备上接着做这项任务，请根据任务现场给出接下来最值得做的 3 件事。',
     '要求：每条不超过 40 个汉字，具体可执行（指明哪份材料、哪一页/哪一段或哪段录音），不要空话。',
     '只输出 JSON，格式为 {"steps":["...","...","..."]}，不要输出其他文字。',
   ].join('\n')
@@ -317,7 +317,7 @@ export function parseStepsJson(content: string): string[] | null {
 /** 基于检索到的材料片段回答问题，回答里的 [1][2] 与传入的 sources 顺序对应 */
 export async function askMaterials(settings: AiSettings, task: Task, sources: SourceRef[], question: string): Promise<string> {
   const sys = [
-    '你是学习接续助手，负责根据学生提供的任务现场和材料片段回答问题。',
+    '你是「继续」里的学习助手，负责根据学生提供的任务现场和材料片段回答问题。',
     '规则：1) 只根据给出的材料片段和任务信息回答，不要编造材料里没有的内容；2) 用到某条材料时在句末用 [编号] 标注来源（例如 [1]、[2]）；3) 材料里找不到答案时，明确说“材料里没有找到”，并建议学生去读哪一段或哪段录音；4) 用简洁的中文回答，必要时分点。',
   ].join('\n')
   const user = [
@@ -333,8 +333,8 @@ export async function askMaterials(settings: AiSettings, task: Task, sources: So
 
 /** 未配置模型时的「问问材料」：直接从最相关原文里截出片段作答 */
 export function extractiveAnswer(ranked: RankedSource[]): string {
-  if (!ranked.length) return '没有在当前任务的材料文字里找到相关内容。可以先把 PDF 打开一遍（系统会自动提取段落），或确认录音已转写。'
-  const lines = ['未配置大模型，先给出当前材料里最相关的原文（配置模型后可获得归纳回答）：']
+  if (!ranked.length) return '材料里没找到相关内容。先打开 PDF 逐页看过，或确认录音已转写。'
+  const lines = ['先给你材料里最相关的原文：']
   ranked.slice(0, 3).forEach((s, i) => {
     lines.push(`${i + 1}. ${s.label}：“${s.text.slice(0, 180)}${s.text.length > 180 ? '…' : ''}”`)
   })
@@ -347,7 +347,7 @@ export function buildContinuationCard(task: Task): string {
   const m = anchor ? task.materials.find((x) => x.id === anchor.materialId) : undefined
   const liveAnns = (task.annotations ?? []).filter((a) => !a.deleted)
   const lines: string[] = []
-  lines.push(`【学习接续卡】${task.title}`)
+  lines.push(`【接续卡】${task.title}`)
   if (task.description.trim()) lines.push(`目标：${task.description.trim()}`)
   if (anchor && m) {
     const pos: string[] = [`《${m.name}》`]
@@ -356,9 +356,9 @@ export function buildContinuationCard(task: Task): string {
     if (anchor.timestamp != null) pos.push(`听到 ${formatSeconds(anchor.timestamp)}`)
     lines.push(`上次做到：${pos.join(' ')}`)
   } else {
-    lines.push('上次做到：（还没有记录断点）')
+    lines.push('上次做到：（还没记）')
   }
-  if (task.progress.note.trim()) lines.push(`断点备注：${task.progress.note.trim()}`)
+  if (task.progress.note.trim()) lines.push(`备注：${task.progress.note.trim()}`)
   if (task.materials.length) {
     lines.push('材料：')
     task.materials.forEach((x) => {
@@ -389,7 +389,7 @@ export function makeSegment(start: number, end: number, text: string): Transcrip
   return { id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, start, end, text }
 }
 
-export function pickAudioName(prefix = '课堂录音'): string {
+export function pickAudioName(prefix = '录音'): string {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
   return `${prefix} ${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}.webm`

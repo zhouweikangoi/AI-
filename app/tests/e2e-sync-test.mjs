@@ -7,6 +7,14 @@ const PDF = 'C:/Users/15200/AppData/Local/Temp/test-doc.pdf'
 
 const log = (...a) => console.log('[协同验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const openPair = async (page) => {
+  await page.click('.status-btn')
+  await sleep(250)
+}
+const closePair = async (page) => {
+  await page.keyboard.press('Escape')
+  await sleep(200)
+}
 
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new',
@@ -32,12 +40,14 @@ try {
   await A.goto(BASE, { waitUntil: 'networkidle2' })
 
   // A 开启接续
+  await openPair(A)
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '开启接续')?.click()
   })
   await sleep(2000)
   const code = await A.evaluate(() => document.querySelector('.pair-title b')?.textContent.trim() ?? '')
   log('A 端接续码:', code)
+  await closePair(A)
 
   // A 建任务并命名
   await A.evaluate(() => {
@@ -80,12 +90,14 @@ try {
   const B = await ctxB.newPage()
   await B.setViewport({ width: 390, height: 844 })
   await B.goto(BASE, { waitUntil: 'networkidle2' })
-
+  await openPair(B)
   await B.evaluate(setInput('.code-input', code))
   await sleep(300)
   await B.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '加入')?.click()
   })
+  await sleep(300)
+  await closePair(B)
   await sleep(6000)
 
   const bTitles = await B.evaluate(() => [...document.querySelectorAll('.task-title')].map((e) => e.textContent))

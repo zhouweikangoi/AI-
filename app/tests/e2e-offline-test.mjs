@@ -7,6 +7,14 @@ const PDF = 'C:/Users/15200/AppData/Local/Temp/test-doc.pdf'
 
 const log = (...a) => console.log('[断网验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const openPair = async (page) => {
+  await page.click('.status-btn')
+  await sleep(250)
+}
+const closePair = async (page) => {
+  await page.keyboard.press('Escape')
+  await sleep(200)
+}
 
 
 // 用真实键盘输入模拟用户填写（比合成事件更贴近真实行为）
@@ -62,12 +70,14 @@ try {
   await A.goto(BASE, { waitUntil: 'networkidle2' })
 
   // 开启接续并建任务
+  await openPair(A)
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '开启接续')?.click()
   })
   await sleep(2000)
   const code = await A.evaluate(() => document.querySelector('.pair-title b')?.textContent.trim())
   log('接续码:', code)
+  await closePair(A)
 
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.includes('新建'))?.click()
@@ -104,9 +114,9 @@ try {
   log('--- 断网期间本地修改 ---')
   await typeInto(A, '.title-input', '课程报告（离线改的标题）')
   await sleep(700)
-  await typeInto(A, 'textarea', '断网时补的一段描述', 0)
+  await typeInto(A, 'textarea:not(.note-area)', '断网时补的一段描述', 0)
   await sleep(700)
-  await typeInto(A, 'textarea', '断网时记下的断点：第 4 页有个公式没懂', 1)
+  await typeInto(A, '.note-area', '断网时记下的断点：第 4 页有个公式没懂', 0)
   await sleep(900)
 
   const pendingOffline = await readPending(A)
@@ -151,6 +161,7 @@ try {
   const B = await ctxB.newPage()
   await B.setViewport({ width: 390, height: 844 })
   await B.goto(BASE, { waitUntil: 'networkidle2' })
+  await openPair(B)
   await B.evaluate((c) => {
     const inp = document.querySelector('.code-input')
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(inp, c)
@@ -160,13 +171,12 @@ try {
   await B.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '加入')?.click()
   })
+  await sleep(300)
+  await closePair(B)
   await sleep(6000)
 
   const bTitle = await B.evaluate(() => document.querySelector('.task-title')?.textContent ?? '(无)')
-  const bNote = await B.evaluate(() => {
-    const tas = [...document.querySelectorAll('textarea')]
-    return tas.length ? tas[tas.length - 1].value : '(无)'
-  })
+  const bNote = await B.evaluate(() => document.querySelector('.note-area')?.value ?? '(无)')
   log('B 端任务标题:', bTitle)
   log('B 端断点备注:', bNote)
 

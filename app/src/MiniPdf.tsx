@@ -46,7 +46,7 @@ export default function MiniPdf({ blob, fileName, page, onPageChange, onExpand, 
       await p.render({ canvas, canvasContext: ctx, viewport: vp }).promise
     } catch (e) {
       if ((e as { name?: string })?.name === 'RenderingCancelledException') return
-      setErr('小窗渲染失败')
+      setErr('打不开这份 PDF')
     }
   }, [])
 
@@ -64,7 +64,7 @@ export default function MiniPdf({ blob, fileName, page, onPageChange, onExpand, 
         setCur(n)
         await draw(doc, n)
       } catch {
-        if (!cancelled) setErr('无法打开 PDF')
+        if (!cancelled) setErr('打不开这份 PDF')
       }
     })()
     return () => {
@@ -87,7 +87,7 @@ export default function MiniPdf({ blob, fileName, page, onPageChange, onExpand, 
 
   return (
     <FloatingWindow
-      title={`继续阅读 · ${fileName}`}
+      title={fileName}
       subtitle={total ? `第 ${cur} / ${total} 页` : '加载中…'}
       width={336}
       className="mini-reader"

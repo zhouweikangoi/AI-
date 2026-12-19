@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { aiChat, type AiSettings } from './ai'
 
 interface Props {
@@ -19,16 +19,32 @@ export default function AiSettingsModal({ settings, onSave, onClose }: Props) {
   const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const firstFieldRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    firstFieldRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const patch = (p: Partial<AiSettings>) => setS((prev) => ({ ...prev, ...p }))
 
   const test = async () => {
-    if (!s.apiKey.trim()) { setTestMsg({ ok: false, text: '请先填写 API Key' }); return }
+    if (!s.apiKey.trim()) { setTestMsg({ ok: false, text: '先填 API Key' }); return }
     setTesting(true)
     setTestMsg(null)
     try {
       const reply = await aiChat(s, [{ role: 'user', content: '只回复四个字：连接成功' }], 0)
-      setTestMsg({ ok: true, text: `连接成功，模型回复：${reply.trim().slice(0, 40)}` })
+      setTestMsg({ ok: true, text: `连上了：${reply.trim().slice(0, 40)}` })
     } catch (e) {
       setTestMsg({ ok: false, text: e instanceof Error ? e.message : '连接失败' })
     } finally {
@@ -37,17 +53,14 @@ export default function AiSettingsModal({ settings, onSave, onClose }: Props) {
   }
 
   return (
-    <div className="modal-overlay" role="dialog" aria-label="模型设置">
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="模型设置">
       <div className="modal-panel ai-modal">
         <header className="modal-head">
-          <span className="modal-title">模型设置（真模型）</span>
+          <span className="modal-title">模型设置</span>
           <button className="btn small danger" onClick={onClose}>关闭</button>
         </header>
         <div className="modal-body">
-          <p className="hint-line">
-            支持 OpenAI 兼容接口（DeepSeek / OpenAI / 硅基流动等）。API Key 只保存在本机浏览器，
-            请求经本地同步服务转发给你的模型服务商，不写入代码库、不落盘。不填也能用：会退回本地规则生成下一步、本地原文检索回答。
-          </p>
+          <p className="empty small">Key 只存在这台设备；不填也能用本地规则</p>
           <div className="preset-row">
             <span className="preset-label">快速填入</span>
             {PRESETS.map((p) => (
@@ -57,8 +70,8 @@ export default function AiSettingsModal({ settings, onSave, onClose }: Props) {
 
           <div className="form-grid">
             <label className="field wide">
-              <span>对话模型 Base URL</span>
-              <input value={s.baseUrl} onChange={(e) => patch({ baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" />
+              <span>接口地址</span>
+              <input ref={firstFieldRef} value={s.baseUrl} onChange={(e) => patch({ baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" />
             </label>
             <label className="field wide">
               <span>API Key</span>
@@ -73,15 +86,15 @@ export default function AiSettingsModal({ settings, onSave, onClose }: Props) {
               </div>
             </label>
             <label className="field">
-              <span>对话模型名</span>
+              <span>模型名</span>
               <input value={s.model} onChange={(e) => patch({ model: e.target.value })} placeholder="deepseek-chat" />
             </label>
             <label className="field">
-              <span>语音转写模型名（可选）</span>
-              <input value={s.asrModel} onChange={(e) => patch({ asrModel: e.target.value })} placeholder="如 whisper-1（需服务商支持 /audio/transcriptions）" />
+              <span>转写模型（可选）</span>
+              <input value={s.asrModel} onChange={(e) => patch({ asrModel: e.target.value })} placeholder="whisper-1" />
             </label>
             <label className="field wide">
-              <span>语音转写 Base URL（可选，留空则与对话服务相同）</span>
+              <span>转写接口地址（可选）</span>
               <input value={s.asrBaseUrl} onChange={(e) => patch({ asrBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
             </label>
           </div>

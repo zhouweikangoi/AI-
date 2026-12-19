@@ -491,7 +491,7 @@ export default function PdfReader({
     <div className="reader-overlay" role="dialog" aria-label="PDF 阅读器">
       <div className="reader-panel">
         <header className="reader-head">
-          <span className="reader-title">{fileName}</span>
+          <span className="reader-title" title={fileName}>{fileName}</span>
           <span className="reader-page">
             {status === 'ready' ? `第 ${page} / ${total} 页` : status === 'loading' ? '加载中…' : '打开失败'}
             {selectedParagraph != null && status === 'ready' && (
@@ -499,45 +499,12 @@ export default function PdfReader({
             )}
           </span>
           <div className="reader-actions">
-            <div className="tool-group" role="group" aria-label="工具">
-              <button
-                className={tool === 'select' ? 'tool-btn active' : 'tool-btn'}
-                onClick={() => { setTool('select'); draftInkRef.current = null; setDraftInk([]) }}
-              >文本</button>
-              <button
-                className={tool === 'ink' ? 'tool-btn active' : 'tool-btn'}
-                onClick={() => { setTool('ink'); setSelectionBar(null); window.getSelection()?.removeAllRanges() }}
-              >画笔</button>
-            </div>
-            {tool === 'ink' ? (
-              <div className="color-row" role="group" aria-label="画笔颜色">
-                {INK_COLORS.map((c) => (
-                  <button
-                    key={c.key}
-                    className={inkColor === c.value ? 'color-dot active' : 'color-dot'}
-                    style={{ background: c.value }} title={`${c.label}色画笔`}
-                    onClick={() => setInkColor(c.value)} aria-label={`${c.label}色画笔`}
-                  />
-                ))}
-              </div>
-            ) : (
-              <span className="tool-hint">选中文字后点颜色高亮</span>
+            {!sidebarOpen && (
+              <button className="btn small" onClick={() => setSidebarOpen(true)} title="展开侧栏">侧栏</button>
             )}
-            <button className="btn small" onClick={undoLast} disabled={anns.length === 0} title="删除最近一条批注">撤销</button>
-            <button className="btn small" onClick={() => setSidebarOpen((v) => !v)}>
-              {sidebarOpen ? '收起侧栏' : '目录 / 批注'}
-            </button>
             {onMinimize && (
               <button className="btn small" onClick={() => onMinimize(page, selectedParagraph ?? undefined)}>悬浮小窗</button>
             )}
-            <button className="btn small" onClick={() => void goTo(page - 1)} disabled={page <= 1}>上一页</button>
-            <button className="btn small" onClick={() => void goTo(page + 1)} disabled={total > 0 && page >= total}>下一页</button>
-            <input
-              className="page-jump" type="number" min={1} max={total || undefined}
-              value={page}
-              onChange={(e) => void goTo(Number(e.target.value) || 1)}
-              aria-label="跳转到页码"
-            />
             <button className="btn small danger" onClick={onClose}>关闭</button>
           </div>
         </header>
@@ -545,6 +512,43 @@ export default function PdfReader({
         <div className="reader-main">
           {sidebarOpen && (
             <aside className="reader-side">
+              <div className="reader-tools" role="toolbar" aria-label="阅读工具">
+                <div className="tool-group" role="group" aria-label="工具">
+                  <button
+                    className={tool === 'select' ? 'tool-btn active' : 'tool-btn'}
+                    onClick={() => { setTool('select'); draftInkRef.current = null; setDraftInk([]) }}
+                    title="选中文字后可高亮或批注"
+                  >文本</button>
+                  <button
+                    className={tool === 'ink' ? 'tool-btn active' : 'tool-btn'}
+                    onClick={() => { setTool('ink'); setSelectionBar(null); window.getSelection()?.removeAllRanges() }}
+                    title="在页面上手写"
+                  >画笔</button>
+                </div>
+                {tool === 'ink' && (
+                  <div className="color-row" role="group" aria-label="画笔颜色">
+                    {INK_COLORS.map((c) => (
+                      <button
+                        key={c.key}
+                        className={inkColor === c.value ? 'color-dot active' : 'color-dot'}
+                        style={{ background: c.value }} title={`${c.label}色画笔`}
+                        onClick={() => setInkColor(c.value)} aria-label={`${c.label}色画笔`}
+                      />
+                    ))}
+                  </div>
+                )}
+                <button className="btn small ghost" onClick={undoLast} disabled={anns.length === 0} title="删除最近一条批注">撤销</button>
+                <button className="btn small ghost" onClick={() => setSidebarOpen(false)} title="收起侧栏">侧栏</button>
+                <button className="btn small ghost" onClick={() => void goTo(page - 1)} disabled={page <= 1} title="上一页（←）">上一页</button>
+                <button className="btn small ghost" onClick={() => void goTo(page + 1)} disabled={total > 0 && page >= total} title="下一页（→）">下一页</button>
+                <input
+                  className="page-jump" type="number" min={1} max={total || undefined}
+                  value={page}
+                  onChange={(e) => void goTo(Number(e.target.value) || 1)}
+                  aria-label="跳转到页码"
+                  title="跳转到页码"
+                />
+              </div>
               <div className="side-tabs" role="tablist">
                 <button className={sidebarTab === 'paras' ? 'side-tab active' : 'side-tab'} onClick={() => setSidebarTab('paras')}>
                   本页段落
@@ -559,16 +563,19 @@ export default function PdfReader({
 
               {sidebarTab === 'paras' && (
                 <div className="side-pane">
-                  <p className="side-hint">点段落即把断点记到这一段；换设备打开会直接回到这里。</p>
                   {!layout || layout.page !== page ? (
-                    <p className="side-empty">正在提取本页段落…</p>
+                    <p className="side-empty">正在提取段落…</p>
                   ) : layout.paragraphs.length === 0 ? (
-                    <p className="side-empty">本页没有可提取的文字（可能是扫描页），可直接用画笔手写批注。</p>
+                    <p className="side-empty">这页是扫描件，可以用画笔画</p>
                   ) : (
                     <ul className="para-list">
                       {layout.paragraphs.map((p) => (
                         <li key={p.index} className={selectedParagraph === p.index ? 'para-item active' : 'para-item'}>
-                          <button className="para-main" onClick={() => selectParagraph(p.index)}>
+                          <button
+                            className="para-main"
+                            onClick={() => selectParagraph(p.index)}
+                            aria-label={`第 ${p.index + 1} 段：${flowText(p.text).slice(0, 20)}`}
+                          >
                             <span className="para-no">§{p.index + 1}</span>
                             <span className="para-text">{flowText(p.text).slice(0, 110)}</span>
                           </button>
@@ -583,7 +590,7 @@ export default function PdfReader({
               {sidebarTab === 'outline' && (
                 <div className="side-pane">
                   {outline.length === 0 ? (
-                    <p className="side-empty">这份 PDF 没有自带目录，可以用左侧段落或页码跳转。</p>
+                    <p className="side-empty">这份 PDF 没有目录</p>
                   ) : (
                     <ul className="outline-list">
                       {outline.map((o, i) => (
@@ -602,7 +609,7 @@ export default function PdfReader({
               {sidebarTab === 'notes' && (
                 <div className="side-pane">
                   {sortedAnns.length === 0 ? (
-                    <p className="side-empty">还没有批注。选中文字后点颜色即可高亮，或点段落旁的「批注」。</p>
+                    <p className="side-empty">还没有批注</p>
                   ) : (
                     <ul className="ann-list">
                       {sortedAnns.map((a) => (
@@ -634,7 +641,7 @@ export default function PdfReader({
 
           <div className="reader-body" ref={bodyRef}>
             {status === 'error' ? (
-              <div className="reader-error">{errorMsg}</div>
+              <div className="reader-error" title={errorMsg}>这份 PDF 打不开</div>
             ) : (
               <div className="reader-canvas-wrap">
                 <div
@@ -726,10 +733,6 @@ export default function PdfReader({
             )}
           </div>
         </div>
-
-        <footer className="reader-foot">
-          选中文字 → 点颜色高亮 · 点段落 → 自动记下“第几页第几段” · 画笔可手写 · 翻页自动记录页码 · ← → 翻页，Esc 关闭。
-        </footer>
       </div>
     </div>
   )
@@ -765,7 +768,8 @@ function NoteEditor({ ann, autoFocus, onCommit }: { ann: Annotation; autoFocus?:
       className="ann-note-input"
       value={text}
       rows={2}
-      placeholder="写下你的批注（失焦自动保存）"
+      placeholder="写批注"
+      aria-label="批注内容"
       onChange={(e) => setText(e.target.value)}
       onBlur={() => {
         // 直接读 DOM 值：极快输入后立刻失焦时 state 可能还没刷新

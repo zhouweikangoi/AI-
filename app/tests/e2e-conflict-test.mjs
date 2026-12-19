@@ -7,6 +7,14 @@ const BASE = 'http://127.0.0.1:8787'
 
 const log = (...a) => console.log('[冲突验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const openPair = async (page) => {
+  await page.click('.status-btn')
+  await sleep(250)
+}
+const closePair = async (page) => {
+  await page.keyboard.press('Escape')
+  await sleep(200)
+}
 
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new',
@@ -53,12 +61,14 @@ try {
   await A.goto(BASE, { waitUntil: 'networkidle2' })
 
   // A 开启接续并建任务
+  await openPair(A)
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '开启接续')?.click()
   })
   await sleep(2000)
   const code = await A.evaluate(() => document.querySelector('.pair-title b')?.textContent.trim())
   log('接续码:', code)
+  await closePair(A)
 
   await A.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.includes('新建'))?.click()
@@ -66,7 +76,7 @@ try {
   await A.waitForSelector('.title-input', { timeout: 15000 })
   await sleep(600)
   await typeInto(A, '.title-input', '课程报告')
-  await typeInto(A, 'textarea', '初始描述', 0)
+  await typeInto(A, 'textarea:not(.note-area)', '初始描述', 0)
   await sleep(1500)
 
   // B 加入
@@ -75,6 +85,7 @@ try {
   await B.setViewport({ width: 390, height: 844 })
   B.on('console', (m) => { const t = m.text(); if (t.includes('[DBG')) console.log('[B]', t) })
   await B.goto(BASE, { waitUntil: 'networkidle2' })
+  await openPair(B)
   await B.evaluate((c) => {
     const inp = document.querySelector('.code-input')
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(inp, c)
@@ -84,6 +95,8 @@ try {
   await B.evaluate(() => {
     ;[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '加入')?.click()
   })
+  await sleep(300)
+  await closePair(B)
   await sleep(5000)
 
   const bTitle = await B.evaluate(() => document.querySelector('.task-title')?.textContent ?? '(无)')
@@ -95,18 +108,15 @@ try {
   await sleep(1500)
 
   // A 改描述并同步到服务端
-  await typeInto(A, 'textarea', 'A 写的描述：这部分我看完了', 0)
+  await typeInto(A, 'textarea:not(.note-area)', 'A 写的描述：这部分我看完了', 0)
   await sleep(6000) // 等 A 同步完成
   const srv1 = await (await fetch(`${BASE}/api/spaces/${code}`)).json()
   log('A 同步后服务端描述:', srv1.tasks[0]?.description)
 
   // B 在离线状态下改同一字段（不同内容）
-  await typeInto(B, 'textarea', 'B 写的描述：我觉得结论有问题', 0)
+  await typeInto(B, 'textarea:not(.note-area)', 'B 写的描述：我觉得结论有问题', 0)
   await sleep(1500)
-  const bLocalDesc = await B.evaluate(() => {
-    const tas = [...document.querySelectorAll('textarea')]
-    return tas[0]?.value ?? '(无)'
-  })
+  const bLocalDesc = await B.evaluate(() => document.querySelector('.desc-area')?.value ?? '(无)')
   log('B 离线改完后本地描述:', bLocalDesc)
 
   // B 恢复网络 → 触发冲突检测
@@ -145,18 +155,12 @@ try {
     const srv3 = await (await fetch(`${BASE}/api/spaces/${code}`)).json()
     log('处理后服务端描述:', srv3.tasks[0]?.description)
 
-    const bDesc = await B.evaluate(() => {
-      const tas = [...document.querySelectorAll('textarea')]
-      return tas[0]?.value ?? '(无)'
-    })
+    const bDesc = await B.evaluate(() => document.querySelector('.desc-area')?.value ?? '(无)')
     log('B 端当前描述:', bDesc)
 
     // A 端也应收到最终一致的结果
     await sleep(6000)
-    const aDesc = await A.evaluate(() => {
-      const tas = [...document.querySelectorAll('textarea')]
-      return tas[0]?.value ?? '(无)'
-    })
+    const aDesc = await A.evaluate(() => document.querySelector('.desc-area')?.value ?? '(无)')
     log('A 端当前描述:', aDesc)
 
     const chosen = srv3.tasks[0]?.description

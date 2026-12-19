@@ -1,12 +1,12 @@
 {
-  "name": "学习接续助手",
-  "short_name": "接续助手",
-  "description": "让学习任务在手机、平板、电脑之间无缝接续，断网可用",
+  "name": "继续",
+  "short_name": "继续",
+  "description": "学习任务换设备继续做：断点、批注、录音、下一步，打开就是上次的位置。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#ffffff",
+  "background_color": "#f7f6f1",
   "theme_color": "#0f766e",
   "lang": "zh-CN",
   "icons": [

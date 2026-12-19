@@ -3,14 +3,13 @@ import { DEVICE_LABEL } from './types'
 
 interface Props {
   task: Task
-  /** 跳到指定设备的实际界面（用于演示时切换真实窗口） */
+  /** 跳到指定设备的实际界面（切换真实窗口） */
   onUseDevice?: (kind: 'phone' | 'tablet' | 'desktop') => void
 }
 
 /**
  * 三端对照：同一个任务在手机 / 平板 / 电脑上的样子。
  *
- * 重点不是把界面缩小，而是体现「设备能力不同」——
  * 同一份任务数据，三端呈现的信息密度与可执行的操作都不一样：
  * 手机只够快速查看与随手记，平板适合读材料，电脑才做整理与创作。
  */
@@ -18,19 +17,14 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
   return (
     <section className="compare">
       <div className="compare-head">
-        <h2>同一个任务，三种设备的样子</h2>
-        <p>
-          下面三块是<b>同一份任务数据</b>在手机、平板、电脑上的呈现。
-          任务、进度、材料完全一致，区别在于<b>每种设备能看到多少、能做什么</b>——
-          这是我们按设备能力做取舍的结果，不是把一套界面硬塞进所有屏幕。
-        </p>
+        <h2>一个任务，三台设备</h2>
+        <p>同一份数据，三边能用的不一样</p>
       </div>
 
       <div className="compare-grid">
         <DeviceFrame
           kind="phone" label="手机" width={250}
-          caption="随手采集与快速查看"
-          bullets={['只显示最关键的：任务、描述、断点', '一键拍板书 / 录音挂到当前任务', '编辑能力最弱，只够改一两个字']}
+          caption="随手记"
           onUse={() => onUseDevice?.('phone')}
         >
           <PhoneView task={task} />
@@ -38,8 +32,7 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
 
         <DeviceFrame
           kind="tablet" label="平板" width={350}
-          caption="读材料与做批注"
-          bullets={['材料清单 + 页码，能定位到具体某页', '打开 PDF 直接跳到上次读到的位置', '翻页自动记录断点']}
+          caption="读材料"
           onUse={() => onUseDevice?.('tablet')}
         >
           <TabletView task={task} />
@@ -47,8 +40,7 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
 
         <DeviceFrame
           kind="desktop" label="电脑" width={400}
-          caption="整理与创作"
-          bullets={['完整字段：描述、材料、断点、下一步', '把多份材料汇总成报告', '导出与批量整理']}
+          caption="整理"
           onUse={() => onUseDevice?.('desktop')}
         >
           <DesktopView task={task} />
@@ -68,16 +60,16 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
           </thead>
           <tbody>
             <tr>
-              <td>看任务与断点</td>
+              <td>看任务与上次做到</td>
               <td className="yes">完整</td><td className="yes">完整</td><td className="yes">完整</td>
             </tr>
             <tr>
               <td>拍板书 / 录音</td>
-              <td className="yes">可</td><td className="mid">需外接设备</td><td className="no">不适合</td>
+              <td className="yes">可</td><td className="mid">外接设备</td><td className="no">不适合</td>
             </tr>
             <tr>
               <td>读材料并定位到某页</td>
-              <td className="mid">能看，不能批注</td><td className="yes">可批注</td><td className="yes">可批注</td>
+              <td className="mid">只看</td><td className="yes">可批注</td><td className="yes">可批注</td>
             </tr>
             <tr>
               <td>长文写作与整理</td>
@@ -89,23 +81,18 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
             </tr>
           </tbody>
         </table>
-        <p className="matrix-note">
-          同一套任务模型，落到不同设备上裁剪出不同的界面。
-          这样做的前提是：<b>任务状态本身与设备无关</b>，所以任何一端都能独立完成任务并把结果同步回去。
-        </p>
       </div>
     </section>
   )
 }
 
 function DeviceFrame({
-  kind, label, width, caption, bullets, children, onUse,
+  kind, label, width, caption, children, onUse,
 }: {
   kind: 'phone' | 'tablet' | 'desktop'
   label: string
   width: number
   caption: string
-  bullets: string[]
   children: React.ReactNode
   onUse?: () => void
 }) {
@@ -125,12 +112,8 @@ function DeviceFrame({
         {kind !== 'desktop' && <div className="device-home" />}
       </div>
 
-      <ul className="device-bullets">
-        {bullets.map((b, i) => <li key={i}>{b}</li>)}
-      </ul>
-
       {onUse && (
-        <button className="btn small" onClick={onUse}>在{label}上看真实界面</button>
+        <button className="btn small" onClick={onUse}>在{label}上打开</button>
       )}
     </div>
   )
@@ -144,15 +127,14 @@ function PhoneView({ task }: { task: Task }) {
       <div className="mini-title">{task.title}</div>
       <div className="mini-desc">{task.description || '（还没写描述）'}</div>
       <div className="mini-block">
-        <span className="mini-label">断点</span>
-        <div className="mini-note">{task.progress.note || '（没记断点）'}</div>
+        <span className="mini-label">上次做到</span>
+        <div className="mini-note">{task.progress.note || '（还没记）'}</div>
       </div>
       <button className="mini-primary">继续读</button>
       <div className="mini-row">
         <button className="mini-ghost">拍板书</button>
         <button className="mini-ghost">记一句</button>
       </div>
-      <div className="mini-foot">手机只留最要紧的两件事</div>
     </div>
   )
 }
@@ -175,11 +157,10 @@ function TabletView({ task }: { task: Task }) {
         </ul>
       </div>
       <div className="mini-block">
-        <span className="mini-label">断点</span>
-        <div className="mini-note">{task.progress.note || '（没记断点）'}</div>
+        <span className="mini-label">上次做到</span>
+        <div className="mini-note">{task.progress.note || '（还没记）'}</div>
       </div>
       <button className="mini-primary">打开材料接着读</button>
-      <div className="mini-foot">平板是读材料的主场</div>
     </div>
   )
 }
@@ -206,8 +187,8 @@ function DesktopView({ task }: { task: Task }) {
         </div>
         <div>
           <div className="mini-block">
-            <span className="mini-label">断点备注</span>
-            <div className="mini-note">{task.progress.note || '（没记断点）'}</div>
+            <span className="mini-label">备注</span>
+            <div className="mini-note">{task.progress.note || '（还没记）'}</div>
           </div>
           <div className="mini-block">
             <span className="mini-label">最近一次改动</span>

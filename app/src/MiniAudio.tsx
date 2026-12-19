@@ -93,7 +93,7 @@ export default function MiniAudio({ blob, material, startAt, onExpand, onAnchorC
 
   return (
     <FloatingWindow
-      title="正在听录音"
+      title="录音"
       subtitle={material.name}
       width={360}
       className="mini-audio"
@@ -116,11 +116,11 @@ export default function MiniAudio({ blob, material, startAt, onExpand, onAnchorC
         {active ? (
           <>
             <span className="mini-audio-time">{formatSeconds(active.start)}</span>
-            <span className="mini-audio-text">{active.text || '（这一句还没有文字）'}</span>
+            <span className="mini-audio-text">{active.text || '这一句还没写字'}</span>
           </>
         ) : (
           <span className="mini-audio-text muted">
-            {segs.length ? '点播放，当前句子会在这里跟着走' : '这段录音还没有转写'}
+            {segs.length ? '还没开始播' : '还没有转写'}
           </span>
         )}
       </div>

@@ -43,9 +43,9 @@ try {
   await page.click('.title-input', { clickCount: 3 })
   await page.type('.title-input', '机器学习课程报告', { delay: 5 })
   await page.evaluate(() => document.querySelector('.title-input')?.blur())
-  const desc = await page.$('textarea')
+  const desc = await page.$('textarea:not(.note-area)')
   await desc.type('读完第三章，整理模型对比与结论', { delay: 5 })
-  await page.evaluate(() => document.querySelector('textarea')?.blur())
+  await page.evaluate(() => document.querySelector('.desc-area')?.blur())
   await sleep(400)
 
   // 导入 PDF 并打开一次（提取段落文字，作为本地检索语料）

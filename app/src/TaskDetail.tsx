@@ -42,18 +42,21 @@ function normalizeTask(t: Task): Task {
 }
 
 /**
- * 任务详情：把「接续」做成学习现场本身——
- * 材料（PDF/录音）、段落锚点、批注、转写、引用、AI 助手、接续卡都在同一张任务里，
+ * 任务详情：把「继续」做成学习现场本身——
+ * 材料（PDF/录音）、段落锚点、批注、转写、引用、AI 下一步、接续卡都在同一张任务里，
  * 全部字段随任务同步，跨设备接续时现场完整恢复。
+ * 区块顺序：上次做到 → 材料 → 描述 → 批注 → 参考文献 → 下一步。
  */
 export default function TaskDetail({
-  task, pairing, notify, onSave, onDelete,
+  task, pairing, notify, onSave, onDelete, demotePrimary = false,
 }: {
   task: Task
   pairing: Pairing | null
   notify: (kind: 'ok' | 'err', text: string) => void
   onSave: (t: Task) => void
   onDelete: () => void
+  /** 冲突面板展开时，页内主按钮让给冲突面板里的「保留这个」 */
+  demotePrimary?: boolean
 }) {
   const [draft, setDraft] = useState<Task>(() => normalizeTask(task))
   const [reader, setReader] = useState<ReaderState | null>(null)
@@ -129,7 +132,7 @@ export default function TaskDetail({
     try {
       await syncApi.putFile(pairing.code, pairing.token, fp, name, type, blob)
     } catch {
-      notify('err', '文件已存本机，但未能上传到接续空间（其他设备暂时打不开）')
+      notify('err', '已存本机，还没传到其他设备')
     }
   }
 
@@ -218,7 +221,7 @@ export default function TaskDetail({
       await uploadIfPaired(fp, file.name, type, file)
       setAudio({ blob: file, materialId: m.id, startAt: 0 })
     } catch {
-      notify('err', '导入音频失败，请确认文件格式（支持 mp3 / m4a / wav / webm 等）')
+      notify('err', '这个音频打不开，换 mp3 试试')
     } finally {
       if (audioInputRef.current) audioInputRef.current.value = ''
     }
@@ -237,10 +240,9 @@ export default function TaskDetail({
       commit({ ...draftRef.current, materials: next })
       setRecorderOpen(false)
       setAudio({ blob, materialId: material.id, startAt: 0 })
-      notify('ok', '录音已保存到任务：点转写句可回听原话')
       await uploadIfPaired(material.fingerprint, material.name, blob.type || 'audio/webm', blob)
     } catch (e) {
-      notify('err', e instanceof Error ? e.message : '保存录音失败')
+      notify('err', e instanceof Error ? e.message : '没保存上，再试一次')
     }
   }
 
@@ -249,7 +251,7 @@ export default function TaskDetail({
   const openReaderAt = async (m: Material, page: number, paragraph?: number) => {
     const blob = await loadMaterialBlob(m)
     if (!blob) {
-      notify('err', '本地没有这份材料，且未能从接续空间取到（请先在有文件的设备上打开一次）')
+      notify('err', '本机没有这份材料，先在原来的设备打开一次')
       return
     }
     setReader({ blob, name: m.name, materialId: m.id, docKey: docKeyOf(m), page, paragraph })
@@ -258,7 +260,7 @@ export default function TaskDetail({
   const openAudioAt = async (m: Material, startAt: number) => {
     const blob = await loadMaterialBlob(m)
     if (!blob) {
-      notify('err', '本地没有这段录音，且未能从接续空间取到（请先在有录音的设备上打开一次）')
+      notify('err', '本机没有这段录音，先在原来的设备打开一次')
       return
     }
     setAudio({ blob, materialId: m.id, startAt })
@@ -270,7 +272,7 @@ export default function TaskDetail({
     } else if (m.kind === 'audio') {
       await openAudioAt(m, m.locator.timestamp ?? 0)
     } else {
-      notify('ok', '这类材料只记录名称和位置，无需打开文件')
+      notify('ok', '这类材料只记名称和位置')
     }
   }
 
@@ -391,7 +393,7 @@ export default function TaskDetail({
 
   const jumpToSource = async (s: SourceRef) => {
     const m = draftRef.current.materials.find((x) => x.id === s.materialId)
-    if (!m) { notify('err', '这条来源对应的材料已被移除'); return }
+    if (!m) { notify('err', '这份材料已经删掉了'); return }
     if (s.kind === 'audio' || m.kind === 'audio') {
       await openAudioAt(m, s.timestamp ?? m.locator.timestamp ?? 0)
     } else if (m.kind === 'pdf') {
@@ -432,15 +434,14 @@ export default function TaskDetail({
       m.id === materialId ? { ...m, citation: citationFilled(citation) ? citation : undefined } : m)
     set('materials', nextMaterials)
     commit({ ...draftRef.current, materials: nextMaterials })
-    notify('ok', '引用信息已保存')
   }
 
   const copyGbt = async () => {
     try {
       await navigator.clipboard.writeText(cite.gbt)
-      notify('ok', `已复制 ${cite.entries.length} 条 GB/T 7714 引用`)
+      notify('ok', `已复制 ${cite.entries.length} 条引用`)
     } catch {
-      notify('err', '复制失败，请手动选择文本复制')
+      notify('err', '复制失败，手动选文本')
     }
   }
 
@@ -454,13 +455,17 @@ export default function TaskDetail({
     a.click()
     a.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 2000)
-    notify('ok', `已导出 ${cite.entries.length} 条 BibTeX 到 .bib 文件`)
+    notify('ok', '已导出 .bib')
   }
 
   const anchor = draft.progress.anchor
   const anchorMat = anchor ? draft.materials.find((m) => m.id === anchor.materialId) : undefined
+  const anchorPos: string[] = []
+  if (anchor?.page) anchorPos.push(`第 ${anchor.page} 页`)
+  if (anchor?.paragraph != null) anchorPos.push(`第 ${anchor.paragraph + 1} 段`)
+  if (anchor?.timestamp != null) anchorPos.push(formatSeconds(anchor.timestamp))
   const anchorText = anchor && anchorMat
-    ? `《${anchorMat.name}》${anchor.page ? ` 第 ${anchor.page} 页` : ''}${anchor.paragraph != null ? ` 第 ${anchor.paragraph + 1} 段` : ''}${anchor.timestamp != null ? ` · ${formatSeconds(anchor.timestamp)}` : ''}`
+    ? `《${anchorMat.name}》${anchorPos.length ? ` ${anchorPos.join(' · ')}` : ''}`
     : ''
 
   const annCount = (materialId: string) => liveAnns.filter((a) => a.materialId === materialId).length
@@ -492,45 +497,72 @@ export default function TaskDetail({
         </div>
       </div>
 
+      {/* 上次做到：主按钮「继续」的位置 */}
       <section className="block">
-        <label className="block-label">描述</label>
+        <label className="block-label">上次做到</label>
+        {anchor && anchorMat ? (
+          <div className="anchor-chip">
+            <span className="anchor-pin" aria-hidden="true" />
+            <span className="anchor-text">{anchorText}</span>
+            <button className={demotePrimary ? 'btn' : 'btn primary'} onClick={() => jumpToAnchor()}>继续</button>
+          </div>
+        ) : (
+          <p className="empty small">打开材料，位置会记在这里</p>
+        )}
         <textarea
-          value={draft.description}
-          onChange={(e) => { set('description', e.target.value); saveSoon() }}
+          className="note-area"
+          value={draft.progress.note}
+          onChange={(e) => { set('progress', { ...draftRef.current.progress, note: e.target.value }); saveSoon() }}
           onBlur={() => commitLatest()}
-          placeholder="一句话说清这项任务是做什么的，方便你想起它"
+          placeholder="上次读到哪、卡在哪，写一句"
+          aria-label="备注"
           rows={2}
         />
       </section>
 
+      {/* 材料 */}
       <section className="block">
         <div className="block-head">
           <label className="block-label">材料</label>
           <div className="head-actions">
-            <button className="btn small" onClick={() => pdfInputRef.current?.click()}>＋ 导入 PDF</button>
-            <button className="btn small" onClick={() => audioInputRef.current?.click()}>＋ 导入音频</button>
-            <button className="btn small primary" onClick={() => setRecorderOpen(true)}>● 录音</button>
+            <label className="btn small">
+              导入 PDF
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                className="file-input-hidden"
+                aria-label="导入 PDF 文件"
+                onChange={(e) => void importPdf(e.target.files?.[0])}
+              />
+            </label>
+            <label className="btn small">
+              导入音频
+              <input
+                ref={audioInputRef}
+                type="file"
+                accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg,.aac"
+                className="file-input-hidden"
+                aria-label="导入音频文件"
+                onChange={(e) => void importAudio(e.target.files?.[0])}
+              />
+            </label>
+            <button className="btn small" onClick={() => setRecorderOpen(true)}>录音</button>
           </div>
-          <input
-            ref={pdfInputRef} type="file" accept="application/pdf,.pdf" hidden
-            onChange={(e) => void importPdf(e.target.files?.[0])}
-          />
-          <input
-            ref={audioInputRef} type="file" accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg,.aac" hidden
-            onChange={(e) => void importAudio(e.target.files?.[0])}
-          />
         </div>
-        <p className="hint-line">
-          点 PDF 回到上次那一页那一段并继续批注；点录音打开转写面板，点任意一句回听原话。
-        </p>
         {draft.materials.length === 0 && (
-          <p className="empty small">还没有材料。可以导入 PDF 或课堂录音，也可以直接点「录音」。</p>
+          <p className="empty small">还没有材料</p>
         )}
         <ul className="material-list">
           {draft.materials.map((m) => (
             <li key={m.id} className="material-row">
               {m.kind === 'pdf' && m.fileId ? (
-                <button className="material-open" onClick={() => void openMaterial(m)} title="打开并跳到上次读到的页与段落">
+                <button
+                  className="material-open"
+                  onClick={() => void openMaterial(m)}
+                  title="打开"
+                  aria-label={`打开 ${m.name || '未命名.pdf'}，第 ${m.locator.page ?? 1} 页`}
+                >
                   <span className="material-kind pdf">PDF</span>
                   <span className="material-name">{m.name || '未命名.pdf'}</span>
                   <span className="material-page">
@@ -538,8 +570,13 @@ export default function TaskDetail({
                   </span>
                 </button>
               ) : m.kind === 'audio' && m.fileId ? (
-                <button className="material-open audio" onClick={() => void openMaterial(m)} title="打开录音并点转写回听原话">
-                  <span className="material-kind audio">▶ 录音</span>
+                <button
+                  className="material-open audio"
+                  onClick={() => void openMaterial(m)}
+                  title="打开"
+                  aria-label={`打开 ${m.name}，${m.duration ? formatSeconds(m.duration) : '音频'}`}
+                >
+                  <span className="material-kind audio">录音</span>
                   <span className="material-name">{m.name}</span>
                   <span className="material-meta">
                     {m.duration ? formatSeconds(m.duration) : '音频'}
@@ -558,7 +595,8 @@ export default function TaskDetail({
                       set('materials', next)
                     }}
                     onBlur={() => commitLatest()}
-                    placeholder="材料名，如 机器学习导论.pdf"
+                    placeholder="材料名"
+                    aria-label="材料名"
                   />
                   <span className="kind-tag">{m.kind}</span>
                   <span className="locator">第 {m.locator.page ?? 1} 页</span>
@@ -580,33 +618,27 @@ export default function TaskDetail({
         </ul>
       </section>
 
+      {/* 描述 */}
       <section className="block">
-        <label className="block-label">断点</label>
-        {anchor && anchorMat ? (
-          <div className="anchor-chip">
-            <span className="anchor-pin">●</span>
-            <span className="anchor-text">正在这里：{anchorText}</span>
-            <button className="btn small primary" onClick={() => jumpToAnchor()}>继续</button>
-          </div>
-        ) : (
-          <p className="hint-line">还没有断点：打开 PDF 翻页或点段落，或打开录音点一句转写，系统会自动记住位置。</p>
-        )}
+        <label className="block-label">描述</label>
         <textarea
-          className="note-area"
-          value={draft.progress.note}
-          onChange={(e) => { set('progress', { ...draftRef.current.progress, note: e.target.value }); saveSoon() }}
+          className="desc-area"
+          value={draft.description}
+          onChange={(e) => { set('description', e.target.value); saveSoon() }}
           onBlur={() => commitLatest()}
-          placeholder="断点备注：上次读到哪、卡在哪个地方、有哪个疑问——换设备后最需要的就是这句"
+          placeholder="这项任务是做什么的"
+          aria-label="描述"
           rows={2}
         />
       </section>
 
+      {/* 批注 */}
       <section className="block">
         <div className="block-head">
-          <label className="block-label">批注与摘录（{liveAnns.length}）</label>
+          <label className="block-label">批注（{liveAnns.length}）</label>
         </div>
         {liveAnns.length === 0 ? (
-          <p className="hint-line">在 PDF 里选中文字点颜色即可高亮，点段落旁的「批注」写想法，也可以用画笔手写；批注会随任务同步到其他设备。</p>
+          <p className="empty small">在 PDF 里选文字、点段落就能加批注</p>
         ) : (
           <ul className="ann-board">
             {liveAnns.map((a) => {
@@ -640,6 +672,7 @@ export default function TaskDetail({
         )}
       </section>
 
+      {/* 参考文献 */}
       <section className="block">
         <div className="block-head">
           <label className="block-label">参考文献（{cite.entries.length}）</label>
@@ -653,7 +686,7 @@ export default function TaskDetail({
           </div>
         </div>
         {cite.entries.length === 0 ? (
-          <p className="hint-line">给 PDF 材料点「引用」补全作者/标题/年份/来源，这里会自动生成 GB/T 7714 引用与 BibTeX，可一键复制或导出成 .bib 给 Zotero / LaTeX 用。</p>
+          <p className="empty small">给 PDF 点「引用」补全，这里自动生成</p>
         ) : (
           <ul className="cite-list">
             {cite.entries.map((e) => (
@@ -780,7 +813,7 @@ export default function TaskDetail({
           onSave={(s) => {
             setAiSettings(s)
             saveAiSettings(s)
-            notify('ok', s.apiKey.trim() ? `模型设置已保存：${s.model || '自定义模型'}` : '已清除模型 Key，将使用本地规则与检索')
+            notify('ok', s.apiKey.trim() ? '已保存' : '已清除 Key，用本地检索')
           }}
           onClose={() => setSettingsOpen(false)}
         />

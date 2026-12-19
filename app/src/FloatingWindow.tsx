@@ -24,8 +24,10 @@ export default function FloatingWindow({ title, subtitle, width = 320, onClose, 
   const winRef = useRef<HTMLDivElement>(null)
 
   const clamp = useCallback((x: number, y: number) => {
-    const maxX = Math.max(8, window.innerWidth - (winRef.current?.offsetWidth ?? width) - 8)
-    const maxY = Math.max(8, window.innerHeight - 48)
+    const el = winRef.current
+    const maxX = Math.max(8, window.innerWidth - (el?.offsetWidth ?? width) - 8)
+    // maxY 必须扣掉窗口自身高度：小窗内容（PDF 页面等）可能远高于 360
+    const maxY = Math.max(8, window.innerHeight - (el?.offsetHeight ?? 360) - 8)
     return { x: Math.min(Math.max(8, x), maxX), y: Math.min(Math.max(8, y), maxY) }
   }, [width])
 
@@ -33,6 +35,15 @@ export default function FloatingWindow({ title, subtitle, width = 320, onClose, 
     const onResize = () => setPos((p) => clamp(p.x, p.y))
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
+  }, [clamp])
+
+  // 内容加载 / 切换 PDF 页后窗口高度会变：观察自身尺寸并把当前位置重新夹回视口内
+  useEffect(() => {
+    const el = winRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setPos((p) => clamp(p.x, p.y)))
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [clamp])
 
   const onPointerDown = (e: React.PointerEvent) => {
