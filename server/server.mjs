@@ -64,12 +64,23 @@ function readBody(req) {
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.pdf': 'application/pdf',
+  '.wasm': 'application/wasm',
+  '.map': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
 }
 
 function serveStatic(res, pathname) {
@@ -140,6 +151,36 @@ const server = http.createServer(async (req, res) => {
         s.updatedAt = new Date().toISOString()
         persist()
         return json(res, 200, { ok: true, revision: s.revision, updatedAt: s.updatedAt })
+      }
+    }
+
+    // 文件本体：按内容哈希索引，随接续空间同步
+    // 任务同步只带元数据与页码；PDF 体积大，走独立通道，其他设备按需拉取
+    const fm = p.match(/^\/api\/spaces\/(\d{6})\/files\/([a-f0-9]{16})$/)
+    if (fm) {
+      const [, code, hash] = fm
+      const s = spaces[code]
+      if (!s) return json(res, 404, { error: '配对码不存在' })
+
+      // 上传文件（base64）
+      if (req.method === 'PUT') {
+        const body = await readBody(req)
+        if (body.token !== s.token) return json(res, 403, { error: '写入凭证无效' })
+        const b64 = String(body.data || '')
+        const buf = Buffer.from(b64, 'base64')
+        if (!s.files) s.files = {}
+        if (!s.files[hash]) {
+          s.files[hash] = { name: body.name || 'file', type: body.type || '', size: buf.length, data: buf.toString('base64') }
+          persist()
+        }
+        return json(res, 200, { ok: true, hash, size: buf.length })
+      }
+
+      // 下载文件
+      if (req.method === 'GET') {
+        const f = s.files?.[hash]
+        if (!f) return json(res, 404, { error: '文件不存在' })
+        return json(res, 200, { hash, name: f.name, type: f.type, size: f.size, data: f.data })
       }
     }
 

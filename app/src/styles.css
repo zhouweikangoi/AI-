@@ -111,11 +111,44 @@ textarea { resize: vertical; }
 .empty.small { font-size: 12px; padding: 4px 0; margin: 0; }
 
 .material-list { list-style: none; margin: 0; padding: 0; }
-.material-list li { display: grid; grid-template-columns: 1fr 64px auto 24px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.material-list li { display: grid; grid-template-columns: 1fr auto auto 24px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.material-list li:has(.material-open) { grid-template-columns: 1fr 24px; }
+.material-list .icon-btn { grid-column: -2; }
 .material-list input { padding: 6px 8px; }
 .kind-tag { font-size: 11px; color: var(--muted); background: #f3f4f6; padding: 2px 7px; border-radius: 999px; text-align: center; }
 .locator { font-size: 13px; color: var(--muted); white-space: nowrap; }
-.locator input { width: 52px; display: inline-block; margin: 0 4px; padding: 6px; text-align: center; }
+
+.material-open {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border: 1px solid var(--line); background: #fff; border-radius: 8px;
+  padding: 7px 11px; cursor: pointer; text-align: left; width: 100%;
+}
+.material-open:hover { background: var(--teal-soft); border-color: #99f6e4; }
+.material-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.material-page { font-size: 12px; color: var(--teal); background: var(--teal-soft); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+
+/* PDF 阅读器 */
+.reader-overlay {
+  position: fixed; inset: 0; background: rgba(15, 23, 42, .55);
+  display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+}
+.reader-panel {
+  background: var(--card); border-radius: 12px; width: min(960px, 100%);
+  height: min(88vh, 900px); display: flex; flex-direction: column; overflow: hidden;
+}
+.reader-head {
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+  border-bottom: 1px solid var(--line); flex-wrap: wrap;
+}
+.reader-title { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
+.reader-page { font-size: 13px; color: var(--muted); }
+.reader-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.page-jump { width: 62px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; text-align: center; }
+.reader-body { flex: 1; overflow: auto; background: #eef1f3; display: flex; justify-content: center; align-items: flex-start; padding: 12px; }
+.reader-canvas-wrap { width: 100%; display: flex; justify-content: center; }
+.reader-canvas-wrap canvas { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.15); border-radius: 4px; max-width: 100%; height: auto; }
+.reader-error { color: var(--danger); font-size: 14px; padding: 24px; }
+.reader-foot { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 
 .progress-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .progress-grid label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
@@ -145,7 +178,7 @@ textarea { resize: vertical; }
   .head-actions .btn { flex: 1; }
   .progress-grid { grid-template-columns: 1fr; }
   .material-list li { grid-template-columns: 1fr auto; grid-template-areas: "name name" "kind page"; row-gap: 6px; }
-  .material-list li > input:first-child { grid-area: name; }
+  .material-list li > *:first-child { grid-area: name; }
   .material-list .kind-tag { grid-area: kind; justify-self: start; }
   .material-list .locator { grid-area: page; }
   .material-list .icon-btn { grid-area: page; justify-self: end; }

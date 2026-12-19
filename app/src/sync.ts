@@ -15,6 +15,26 @@ export class SyncError extends Error {
   }
 }
 
+/** Blob 转 base64（分块读取，避免大文件一次性转字符串爆内存） */
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer()
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+/** base64 转 Blob */
+export function base64ToBlob(data: string, type: string): Blob {
+  const binary = atob(data)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new Blob([bytes], { type: type || 'application/octet-stream' })
+}
+
 function apiBase(): string {
   // 与服务端同源托管时取当前域名；dev 模式回落到本地 8787
   return import.meta.env.DEV ? 'http://localhost:8787' : ''
@@ -41,11 +61,44 @@ export const syncApi = {
     method: 'POST', body: JSON.stringify({ code }),
   }),
   pull: (code: string) => request<RemoteState>(`/api/spaces/${code}`, { method: 'GET' }),
+  /** 上传文件本体到接续空间（按内容哈希索引） */
+  putFile: async (code: string, token: string, hash: string, name: string, type: string, blob: Blob) => {
+    const data = await blobToBase64(blob)
+    return request<{ ok: true; hash: string; size: number }>(`/api/spaces/${code}/files/${hash}`, {
+      method: 'PUT',
+      body: JSON.stringify({ token, name, type, data }),
+    })
+  },
+  /** 拉取文件本体 */
+  getFile: (code: string, hash: string) =>
+    request<{ hash: string; name: string; type: string; size: number; data: string }>(
+      `/api/spaces/${code}/files/${hash}`, { method: 'GET' },
+    ),
   push: (code: string, token: string, baseRevision: number, tasks: Task[]) =>
     request<{ ok: true; revision: number }>(`/api/spaces/${code}`, {
       method: 'POST',
       body: JSON.stringify({ token, baseRevision, tasks }),
     }),
+  /** 带最新基线重试的推送：409 时用服务端返回的 revision 再试一次 */
+  pushWithRetry: async (
+    code: string,
+    token: string,
+    baseRevision: number,
+    tasks: Task[],
+    mergeRemote: (remote: RemoteState) => Task[],
+  ): Promise<{ revision: number; tasks: Task[] }> => {
+    try {
+      const res = await syncApi.push(code, token, baseRevision, tasks)
+      return { revision: res.revision, tasks }
+    } catch (e) {
+      if (!(e instanceof SyncError) || e.status !== 409) throw e
+      // 基线过期：拉取服务端最新状态，合并后以最新 revision 重试
+      const remote = await syncApi.pull(code)
+      const merged = mergeRemote(remote)
+      const res = await syncApi.push(code, token, remote.revision, merged)
+      return { revision: res.revision, tasks: merged }
+    }
+  },
 }
 
 export function loadPairing(): Pairing | null {

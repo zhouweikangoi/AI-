@@ -48,6 +48,15 @@ export function mergeTasks(base: Task[], local: Task[], remote: Task[]): MergeRe
 
     // 两端都有：逐字段三方合并
     const merged: Task = { ...l }
+
+    // 删除优先：任一端打了墓碑，合并结果就是墓碑（删除是显式意图，不能被编辑覆盖）
+    if (l.deleted || r.deleted) {
+      merged.deleted = true
+      merged.updatedAt = new Date().toISOString()
+      tasks.push(merged)
+      continue
+    }
+
     const fields: (keyof Task)[] = [
       'title', 'description',
       'materials', 'questions', 'nextSteps', 'progress',

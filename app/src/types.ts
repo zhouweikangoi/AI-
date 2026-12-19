@@ -13,6 +13,8 @@ export interface Material {
   name: string
   locator: MaterialLocator
   fingerprint: string
+  /** 关联 IndexedDB 中存放的文件本体 id（PDF 可直接打开阅读） */
+  fileId?: string
 }
 
 export interface Question {
@@ -40,6 +42,8 @@ export interface Task {
   questions: Question[]
   nextSteps: string[]
   progress: Progress
+  /** 删除墓碑：删除后保留记录并同步，收到墓碑的设备才真正移除，避免误删 */
+  deleted?: boolean
   createdAt: string
   updatedAt: string
 }
