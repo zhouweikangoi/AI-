@@ -28,7 +28,7 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
 
       <div className="compare-grid">
         <DeviceFrame
-          kind="phone" label="手机" width={300}
+          kind="phone" label="手机" width={250}
           caption="随手采集与快速查看"
           bullets={['只显示最关键的：任务、描述、断点', '一键拍板书 / 录音挂到当前任务', '编辑能力最弱，只够改一两个字']}
           onUse={() => onUseDevice?.('phone')}
@@ -37,7 +37,7 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
         </DeviceFrame>
 
         <DeviceFrame
-          kind="tablet" label="平板" width={420}
+          kind="tablet" label="平板" width={350}
           caption="读材料与做批注"
           bullets={['材料清单 + 页码，能定位到具体某页', '打开 PDF 直接跳到上次读到的位置', '翻页自动记录断点']}
           onUse={() => onUseDevice?.('tablet')}
@@ -46,7 +46,7 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
         </DeviceFrame>
 
         <DeviceFrame
-          kind="desktop" label="电脑" width={460}
+          kind="desktop" label="电脑" width={400}
           caption="整理与创作"
           bullets={['完整字段：描述、材料、断点、下一步', '把多份材料汇总成报告', '导出与批量整理']}
           onUse={() => onUseDevice?.('desktop')}

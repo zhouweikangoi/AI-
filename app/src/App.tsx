@@ -506,7 +506,7 @@ export default function App() {
           <div className="offline-title">当前处于离线状态</div>
           <div className="offline-desc">
             你可以照常阅读 PDF、记录断点、修改任务。所有改动都保存在本机
-            {pending > 0 ? `，当前有 <b>${pending}</b> 项改动排队等待同步` : ''}。
+            {pending > 0 && <>，当前有 <b>{pending}</b> 项改动排队等待同步</>}。
             网络恢复后会自动补上，不需要你手动操作。
           </div>
           {offlineLog.length > 0 && (

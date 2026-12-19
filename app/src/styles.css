@@ -102,8 +102,8 @@ button, input, select, textarea { font-family: inherit; font-size: 14px; color: 
 .compare-head b { color: var(--ink); font-weight: 500; }
 .compare-grid {
   display: grid;
-  grid-template-columns: 280px 400px 460px;
-  gap: 26px;
+  grid-template-columns: 250px 350px 400px;
+  gap: 20px;
   align-items: start;
   justify-content: start;
   overflow-x: auto;
@@ -147,7 +147,7 @@ button, input, select, textarea { font-family: inherit; font-size: 14px; color: 
 .mini-ghost { flex: 1; background: #f3f4f6; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px; font-size: 11px; cursor: pointer; }
 .mini-ghost.wide { width: 100%; margin-top: 6px; }
 .mini-foot { margin-top: 10px; font-size: 10px; color: var(--muted); text-align: center; }
-.mini-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.mini-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .mini-meta { font-size: 11px; color: var(--muted); }
 
 /* 能力矩阵 */
