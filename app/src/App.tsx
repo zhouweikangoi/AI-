@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DeviceKind, Task } from './types'
-import { emptyProgress, newTask } from './types'
+import { DEVICE_LABEL, emptyProgress, newTask } from './types'
+import { DEVICE_CAPABILITIES, deviceOverrideFromSearch } from './deviceModes'
 import { deleteTask, getTask, listTasks, putTask } from './db'
 import { mergeTasks } from './merge'
 import ConflictPanel from './ConflictPanel'
@@ -34,7 +35,9 @@ function detectDevice(): DeviceKind {
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [device, setDevice] = useState<DeviceKind>(detectDevice)
+  const [viewportDevice, setViewportDevice] = useState<DeviceKind>(detectDevice)
+  const [deviceOverride, setDeviceOverride] = useState<DeviceKind | null>(() => deviceOverrideFromSearch(location.search))
+  const device = deviceOverride ?? viewportDevice
   const [notice, setNotice] = useState<Notice>(null)
   const [pairing, setPairing] = useState<Pairing | null>(() => loadPairing())
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('off')
@@ -94,7 +97,7 @@ export default function App() {
 
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => {
-    const onResize = () => setDevice(detectDevice())
+    const onResize = () => setViewportDevice(detectDevice())
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
@@ -539,11 +542,24 @@ export default function App() {
     )
   }
 
+  // 三端对照不是只能看的示意图：「在手机上打开」会切到真实界面并启用对应能力裁剪。
+  // ?device=... 让演示可复现、可分享，也便于端到端测试直接进入指定端。
+  const useDeviceMode = (kind: DeviceKind | null) => {
+    setDeviceOverride(kind)
+    setView('work')
+    const url = new URL(location.href)
+    if (kind) url.searchParams.set('device', kind)
+    else url.searchParams.delete('device')
+    url.hash = 'work'
+    history.replaceState(null, '', url)
+    window.scrollTo({ top: 0 })
+  }
+
   const statusText = statusTextOf(syncStatus, pairing, pending, conflicts.length)
   const statusTone = statusToneOf(syncStatus, pairing, pending, conflicts.length)
 
   return (
-    <div className="app">
+    <div className={view === 'work' ? `app device-${device}` : 'app'} data-device={view === 'work' ? device : 'compare'}>
       <header className="topbar">
         <div className="brand" aria-label="继续：换设备接着做，不用重新找" title="换设备接着做，不用重新找">
           <span className="brand-mark" aria-hidden="true">继</span>
@@ -695,9 +711,7 @@ export default function App() {
               <DeviceCompare
                 task={selected}
                 onUseDevice={(kind) => {
-                  // 跳到对应设备的实际界面：改变视口宽度即可触发响应式切换
-                  window.open(`${location.pathname}#work`, '_blank')
-                  void kind
+                  useDeviceMode(kind)
                 }}
               />
             ) : (
@@ -712,6 +726,7 @@ export default function App() {
           ) : (
             <TaskDetail
               task={selected}
+              device={device}
               pairing={pairing}
               demotePrimary={conflicts.length > 0 || pairOpen}
               notify={(kind, text) => setNotice({ kind, text })}
@@ -725,6 +740,20 @@ export default function App() {
       <footer className="footer">
         <span className="footer-brand">继续 · 本地优先</span>
         <div className="footer-actions">
+          {deviceOverride && (
+            <>
+              <span className="device-mode-note" role="status">
+                {DEVICE_LABEL[device]}模式 · {DEVICE_CAPABILITIES[device].tagline}
+              </span>
+              <button
+                type="button"
+                className="vs-btn"
+                onClick={() => useDeviceMode(null)}
+              >
+                自动适配
+              </button>
+            </>
+          )}
           <button
             type="button"
             className={view === 'work' ? 'vs-btn active' : 'vs-btn'}

@@ -1,134 +1,84 @@
-# 继续（原「学习接续助手」）· 前端
+# 继续 · 前端
 
-> 本文为第 1–2 周里程碑说明，部分界面描述较早期。当前界面（白底顶栏 + 状态点接续浮层、区块顺序、唯一主按钮「继续」）以根目录 `README.md`、`RUN.md` 与 `.design/` 下的设计规范为准。
-
-第 1–2 周里程碑：本地优先 PWA + 任务卡（F1）+ 自动接续（F4）+ PDF 材料定位（F3）。
+「继续」是 AI 多设备接续学习系统。本目录是响应式 PWA 前端（React 19 + TypeScript + Vite + IndexedDB + pdfjs-dist），与 `../server/` 的零依赖同步服务一起运行。
 
 ## 运行
 
 ```bash
 cd app
-npm install
-npm run build      # 类型检查 + 生产构建
+npm ci
+npm run build       # tsc --noEmit && vite build
 
 cd ../server
-node server.mjs    # 或双击 start-server.bat
+node server.mjs     # 或双击 start-server.bat
 ```
 
-浏览器打开 <http://localhost:8787> —— 同步服务端同时托管前端页面与 API。
+浏览器打开 <http://localhost:8787>。手机 / 平板与电脑连同一局域网后访问 `http://电脑IP:8787`。
 
-多设备演示：手机/平板与电脑连同一局域网，访问 `http://电脑IP:8787` 即可。
+前端源码改动后重新 `npm run build`；服务端直接托管 `app/dist`。
 
-## 已实现
+## 当前功能
 
-| 功能         | 说明                                                    |
-| ---------- | ----------------------------------------------------- |
-| 任务卡 F1     | 任务名 + 一句描述 + 材料清单 + 断点备注                              |
-| 进度快照 F2    | 断点备注自动保存；设备与时间由系统记录                                   |
-| 材料定位 F3    | **点 PDF 直接打开并跳到上次读到的页**，翻页自动记录断点                      |
-| 自动接续 F4    | 配对码 6 位加入，任务在设备间自动同步，无需手动导入导出                         |
-| 设备能力不同 F10 | 响应式三端布局 + **「三端对照」演示页**：同一任务在手机/平板/电脑并排呈现，附能力矩阵       |
-| 网络变化 F9    | **断网时照常使用并排队记录，恢复网络后自动补同步**；界面显示待同步条数与事件日志            |
-| 冲突处理 F11   | 版本号乐观锁 + 三方字段级合并；两端同改时**并排展示两个版本由用户裁决**，裁决前服务端保持原样不覆盖 |
-| 离线可用       | Service Worker 缓存应用外壳；IndexedDB 本地存储                  |
+| 功能 | 说明 |
+|---|---|
+| 任务与进度 | 任务名、描述、材料、进度备注；上次做到精确到 PDF 页/段、录音秒 |
+| 自动接续 | 6 位接续码；本地优先 IndexedDB；版本号乐观锁、字段级三方合并、离线队列、删除墓碑 |
+| 冲突人工确认 | 两端同改同一文本字段时并排对比，由用户裁决，裁决前服务端保持原样 |
+| **三端真实能力（F10）** | 手机：继续 + 进度备注 + 录音 + PDF 只读；平板：读 PDF + 高亮/笔记/手写 + 批注管理；电脑：完整整理，包括导入 PDF/音频、录音、AI、引用管理/导出、删除任务。三端共用同一份任务数据 |
+| PDF 精读 | 段落提取、四色划词高亮、段落笔记、手写、目录、批注看板、可拖动悬浮小窗 |
+| 录音与转写 | 浏览器录音/导入音频、转写句点回原话、倍速、悬浮小窗、秒级断点、跨设备取回 |
+| 引用管理 | PDF 元数据读标题/作者；GB/T 7714 与 BibTeX 预览、复制、导出 `.bib` |
+| AI 下一步与问材料 | OpenAI 兼容真模型或本地规则/检索回退；回答带可点击 `[编号]` 与来源卡片，跳回页/段/秒 |
+| 接续卡 | 把任务现场压成可复制文本，作为无同步时的兜底 |
 
-## 三端对照怎么演示
+初赛未纳入：拍照/OCR、多材料汇总生成报告、疑问自动整理。界面不放置这些未实现入口。
 
-点页面右下角「三端对照」切换（也可直接访问 `/#compare`）。页面并排展示**同一份任务数据**在手机、平板、电脑上的样子：
+## 三端模式怎么验证
 
-- **手机**（随手采集与快速查看）：只有任务、描述、断点 + 继续读/拍板书/记一句，不显示材料清单
-- **平板**（读材料与批注）：材料清单带页码，能定位到具体某页，主打"打开材料接着读"
-- **电脑**（整理与创作）：双栏完整字段，主打"整理成报告""汇总全部材料"
+- 窗口宽度自动识别：`<640px` 手机、`640–1023px` 平板、`≥1024px` 电脑。
+- 也可打开 `/?device=phone#work`、`/?device=tablet#work`、`/?device=desktop#work`；底部显示当前模式与「自动适配」。
+- 页脚「三端对照」展示同一任务的三端预览与真实能力表。卡片内只是不可点的预览，点「在手机上/平板上/电脑上打开」进入真实界面，按钮与 PDF 工具会按端真实增减。
+- 能力唯一定义在 `src/deviceModes.ts`，真实界面（`App.tsx` / `TaskDetail.tsx` / `PdfReader.tsx` / `AudioPanel.tsx`）与对照表都读取同一份配置。
 
-下方是<u>能力矩阵，逐项说明每种设备适合做什么。核心论点：</u>**<u>任务状态与设备无关</u>**<u>，所以任</u>何一端都能独立完成任务并把结果同步回去——这是三端能共用一套模型的前提。
-
-## 断网续传怎么演示
-
-1. 点右上角状态点打开接续浮层，打开 **模拟断网** 开关
-2. 状态点转为琥珀色「离线中，改动已存本机（N 项待同步）」，顶部出现单行离线提示
-3. 照常读 PDF、改标题、写备注 —— 待同步数随之增加
-4. 关闭开关 → 状态点恢复，提示「已补传 N 项」
-5. 另一台设备已自动收到全部改动
-
-也可以直接断真实网络（拔网线 / 关 WiFi），逻辑完全一致，界面会自动切到离线态。
-
-## 三个关键设计决策
-
-### 1. 接续靠后台自动同步，不靠手动导出
-
-手动「导出 JSON → 发给另一台设备 → 导入」在有同步服务后是多余且自相矛盾的，因此已移除。  
-架构为 **local-first**：每台设备本地完整可用（IndexedDB），联网时后台同步（5 秒轮询）。
-
-### 2. 删除用墓碑表达，不靠「对方没有这条」
-
-删除若表现为「远端缺这条任务」，任何一次滞后的网络响应都会让本地任务被误删。  
-因此删除会保留记录并打上 `deleted` 标记同步，其他设备收到墓碑后才真正移除。
-
-### 3. 推送基线永远取服务端当前 revision
-
-客户端缓存的 revision 一旦与服务端错位，之后每次推送都会被 409 拒绝，形成永久失联。  
-因此推送前先拉取最新状态，冲突时以服务端 revision 重试。
-
-此外 **Service Worker 不缓存 `/api/` 响应**——缓存旧 revision 会让客户端永远用过期基线推送。
-
-### 4. 冲突由用户裁决，服务端在裁决前冻结
-
-两端同时改了同一处时：
-
-- 冲突面板并排展示「这台设备上的」与「另一台设备上的」，用户选一个（也可手动改）；
-- **服务端在用户做出选择之前保持原样**，不会被任何一方单方面覆盖；
-- 用户选择后，该结果强制推送给所有设备，两端与服务端最终完全一致；
-- 冲突未解决前持续挂起，不因后续同步被悄悄消化。
-
-## 同步协议
-
-```
-POST /api/spaces                 创建同步空间 → { code, token }
-POST /api/spaces/join            用配对码加入 → { code, token }
-GET  /api/spaces/:code           拉取 → { revision, tasks }
-POST /api/spaces/:code           推送 { token, baseRevision, tasks } → revision 不匹配返回 409
-PUT  /api/spaces/:code/files/:hash   上传文件本体（base64）
-GET  /api/spaces/:code/files/:hash   下载文件本体
-```
-
-文件本体走独立通道：任务同步只带元数据与页码，PDF 体积大，其他设备按需拉取。
-
-## 端到端测试
+## 测试
 
 ```bash
 cd app
-node tests/e2e-pdf-test.mjs     # PDF 渲染 / 跳页 / 断点自动记录
-node tests/e2e-sync-test.mjs    # 双设备：A 读第4页 → B 自动同步 → B 点开落在第4页
-node tests/e2e-offline-test.mjs # 断网续传：断网修改 → 排队 → 恢复自动补同步 → B 端收到
-node tests/e2e-conflict-test.mjs # 冲突人工确认：两端同改 → 并排对比 → 用户裁决 → 三方一致
-node tests/e2e-compare-test.mjs # 三端对照：数据一致、三端呈现按设备裁剪、能力矩阵完整
+npm run build
+npm test
 ```
 
-用本机 Chrome 无头模式驱动，断言 canvas 真实渲染像素、页码一致性、同步结果。  
-需要 `npm install --no-save puppeteer-core`。
+`npm test` 自动启动随机端口的隔离服务与临时数据文件，运行 `tests/e2e-*-test.mjs` 共 9 套真实 Chrome 端到端脚本；任一失败非零退出，不读写 `server/data/` 或你正在运行的服务。
 
-## 目录结构
+常用变量：`CHROME_PATH` 指向本机 Chrome；`E2E_FILTER=compare` 只跑指定脚本；`E2E_KEEP_GOING=1` 失败后继续。默认关闭真实模型分支，需显式设置 `E2E_REAL_AI=1` 与 `E2E_AI_BASE_URL` / `E2E_AI_API_KEY` / `E2E_AI_MODEL`。详见根目录 `RUN.md`。
 
-```
+演示截图由 `node tests/capture-shots.mjs` 生成到 `../screenshots/`（需先构建并启动服务）。
+
+## 目录
+
+```text
 app/
 ├── public/
-│   ├── manifest.webmanifest   # PWA 清单
-│   ├── sw.js                  # Service Worker（API 不缓存，避免基线过期）
+│   ├── manifest.webmanifest
+│   ├── sw.js                    # API 不走缓存，避免同步基线过期
 │   └── icon*.svg
 ├── src/
-│   ├── types.ts               # 数据模型（Task / Progress / Material / 墓碑）
-│   ├── db.ts                  # IndexedDB：任务表 + 文件表
-│   ├── sync.ts                # 同步客户端（配对 / 拉取 / 推送 / 文件通道）
-│   ├── merge.ts               # 三方字段级合并（本地版/推送版/基线版三份输出）
-│   ├── conflicts.ts           # 冲突持久化与裁决
-│   ├── ConflictPanel.tsx      # 冲突人工确认界面
-│   ├── DeviceCompare.tsx      # 三端对照演示（设备外壳 + 能力矩阵）
-│   ├── PdfReader.tsx          # PDF 阅读器（canvas 渲染 + 跳页）
-│   ├── App.tsx                # 主界面
-│   └── styles.css
-└── tests/                     # 端到端测试
+│   ├── types.ts / db.ts         # 任务模型、IndexedDB
+│   ├── sync.ts / merge.ts       # 同步、三方合并
+│   ├── conflicts.ts / ConflictPanel.tsx
+│   ├── deviceModes.ts           # F10 三端能力唯一来源
+│   ├── DeviceCompare.tsx        # 三端真实能力预览
+│   ├── TaskDetail.tsx / PdfReader.tsx / AudioPanel.tsx
+│   ├── ai.ts / AiPanel.tsx / AiSettingsModal.tsx
+│   ├── CitationEditor.tsx / citations.ts
+│   └── App.tsx / styles.css
+└── tests/
+    ├── run-e2e.mjs              # 一键隔离测试入口
+    ├── e2e-config.mjs           # 路径、端口、Chrome、显式真模型配置
+    ├── e2e-*-test.mjs           # 9 套端到端脚本
+    └── capture-shots.mjs        # 演示截图
 ```
 
 ## 合规
 
-代码与文档均为匿名，不含任何学校、学院、指导教师或成员身份信息。
+代码与文档均为匿名，不含学校、学院、指导教师或成员身份信息；开源依赖见根目录计划书。

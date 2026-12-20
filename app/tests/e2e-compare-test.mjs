@@ -1,10 +1,11 @@
-// 三端对照验证：对照页数据与真实任务一致、三端呈现确有差异、能力矩阵完整
+// F10 三端能力验证：不是看一张示意图，而是逐端进入真实界面，确认能力真的被裁剪。
+// 覆盖：对照页与真实任务同源、无假按钮/未实现能力；手机只读+录音；平板可批注；电脑全功能；
+// 三端共用同一份任务数据；真实视口变化自动切换设备模式。
 import puppeteer from 'puppeteer-core'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const PDF = 'C:/Users/15200/AppData/Local/Temp/test-doc.pdf'
-
+const PDF = SAMPLE_PDF
 const log = (...a) => console.log('[三端验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -13,19 +14,79 @@ const browser = await puppeteer.launch({
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 })
 
-const typeInto = async (page, selector, text, index = 0) => {
-  const handles = await page.$$(selector)
-  const el = handles[index]
-  if (!el) throw new Error(`未找到输入框: ${selector}[${index}]`)
+const clickButton = async (page, text) => {
+  const clicked = await page.evaluate((label) => {
+    const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
+    if (!btn) return false
+    btn.click()
+    return true
+  }, text)
+  if (!clicked) throw new Error(`未找到按钮：${text}`)
+  await sleep(450)
+}
+
+const typeInto = async (page, selector, text) => {
+  const el = await page.$(selector)
+  if (!el) throw new Error(`未找到输入框：${selector}`)
   await el.click({ clickCount: 3 })
   await page.keyboard.press('Backspace')
   await el.type(text, { delay: 8 })
-  await page.evaluate(({ s, i }) => {
-    const els = [...document.querySelectorAll(s)]
-    els[i]?.blur()
-  }, { s: selector, i: index })
-  await sleep(400)
+  await page.evaluate((s) => document.querySelector(s)?.blur(), selector)
+  await sleep(500)
 }
+
+const inspectWork = (page) => page.evaluate(() => {
+  const app = document.querySelector('.app')
+  const buttons = [...document.querySelectorAll('button')].map((b) => b.textContent.replace(/\s+/g, ' ').trim())
+  const labels = [...document.querySelectorAll('.block-label')].map((e) => e.textContent.replace(/\s+/g, ' ').trim())
+  return {
+    deviceClass: [...(app?.classList ?? [])].find((c) => c.startsWith('device-')) ?? '',
+    dataDevice: app?.getAttribute('data-device') ?? '',
+    deviceNote: document.querySelector('.device-mode-note')?.textContent.replace(/\s+/g, ' ').trim() ?? '',
+    hasAi: !!document.querySelector('.ai-block'),
+    hasPdfImport: !!document.querySelector('input[type=file][accept*="pdf"]'),
+    hasAudioImport: !!document.querySelector('input[type=file][accept*=".mp3"]'),
+    hasDelete: buttons.includes('删除任务'),
+    hasRecord: buttons.includes('录音'),
+    hasCitationEdit: buttons.includes('引用'),
+    hasExportBib: buttons.some((b) => b.includes('导出 .bib')),
+    hasReferenceSection: labels.some((l) => l.startsWith('参考文献')),
+    hasAnnotationSection: labels.some((l) => l.startsWith('批注')),
+    hasMaterialRemove: !!document.querySelector('.material-actions .icon-btn'),
+    hasMaterialOpen: !!document.querySelector('.material-open'),
+    note: document.querySelector('.note-area')?.value ?? '',
+    title: document.querySelector('.title-input')?.value ?? '',
+  }
+})
+
+const openAndInspectReader = async (page) => {
+  await page.evaluate(() => document.querySelector('.material-open')?.click())
+  await page.waitForSelector('.reader-overlay', { timeout: 15000 })
+  await sleep(1500)
+  const info = await page.evaluate(() => {
+    const c = document.querySelector('.reader-canvas-wrap canvas')
+    let nonWhite = 0
+    if (c) {
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 240 || d[i + 1] < 240 || d[i + 2] < 240) nonWhite++
+    }
+    return {
+      readOnly: document.querySelector('.reader-mode')?.textContent.trim() ?? '',
+      toolButtons: document.querySelectorAll('.reader-tools .tool-btn').length,
+      paragraphNoteButtons: document.querySelectorAll('.para-note-btn').length,
+      nonWhite,
+    }
+  })
+  await page.evaluate(() => {
+    ;[...document.querySelectorAll('.reader-actions button')].find((b) => b.textContent.trim() === '关闭')?.click()
+  })
+  await sleep(350)
+  return info
+}
+
+let failed = false
+const fail = (msg) => { failed = true; log(`❌ ${msg}`) }
+const expect = (cond, msg) => { if (!cond) fail(msg) }
 
 try {
   const page = await browser.newPage()
@@ -33,92 +94,147 @@ try {
   await page.goto(BASE, { waitUntil: 'networkidle2' })
 
   // 建一个内容丰富的任务：标题、描述、PDF 材料、断点备注
-  await page.evaluate(() => {
-    ;[...document.querySelectorAll('button')].find((b) => b.textContent.includes('新建'))?.click()
-  })
+  await clickButton(page, '新建')
   await page.waitForSelector('.title-input', { timeout: 15000 })
-  await sleep(600)
   await typeInto(page, '.title-input', '机器学习课程报告')
-  await typeInto(page, 'textarea:not(.note-area)', '读完第三章并整理结论', 0)
+  await typeInto(page, 'textarea:not(.note-area)', '读完第三章并整理结论')
   const fi = await page.$('input[type=file][accept*="pdf"]')
+  if (!fi) throw new Error('桌面端未找到导入 PDF 入口')
   await fi.uploadFile(PDF)
-  await sleep(2000)
-  await typeInto(page, '.note-area', '读到第 4 页，公式没懂', 0)
-  await sleep(1500)
+  await sleep(2200)
+  await typeInto(page, '.note-area', '读到第 4 页，公式没懂')
+  await sleep(900)
 
-  const real = await page.evaluate(() => ({
-    title: document.querySelector('.title-input')?.value ?? '',
-    desc: document.querySelector('.desc-area')?.value ?? '',
-    note: document.querySelector('.note-area')?.value ?? '',
-    matName: document.querySelector('.material-name')?.textContent ?? '',
-    matPage: document.querySelector('.material-page')?.textContent ?? '',
-  }))
-  log('真实界面数据:', JSON.stringify(real))
+  const desktopReal = await inspectWork(page)
+  const real = {
+    title: desktopReal.title,
+    desc: await page.$eval('.desc-area', (e) => e.value),
+    note: desktopReal.note,
+    matName: await page.$eval('.material-name', (e) => e.textContent ?? ''),
+    matPage: await page.$eval('.material-page', (e) => e.textContent ?? ''),
+  }
+  log('真实电脑界面数据:', JSON.stringify(real))
+  expect(desktopReal.dataDevice === 'desktop', '1600px 视口应自动识别为电脑端')
+  expect(desktopReal.hasAi && desktopReal.hasPdfImport && desktopReal.hasDelete && desktopReal.hasCitationEdit && desktopReal.hasExportBib,
+    '电脑端应具备 AI、导入、引用导出与删除等完整能力')
 
-  // 切到三端对照
-  await page.evaluate(() => {
-    ;[...document.querySelectorAll('.vs-btn')].find((b) => b.textContent.includes('三端对照'))?.click()
-  })
-  await sleep(1200)
-
+  // ---------- 对照页：与真实任务同源，只展示已实现能力 ----------
+  await clickButton(page, '三端对照')
+  await page.waitForSelector('.compare-grid')
+  await sleep(500)
   const compare = await page.evaluate(() => {
-    const grid = document.querySelector('.compare-grid')
-    if (!grid) return { present: false }
-    const cols = [...grid.querySelectorAll('.device-col')]
+    const cols = [...document.querySelectorAll('.compare-grid .device-col')]
     return {
-      present: true,
       heading: document.querySelector('.compare-head h2')?.textContent ?? '',
-      devices: cols.map((c) => ({
+      columns: cols.map((c) => ({
         kind: [...c.classList].find((x) => x !== 'device-col') ?? '',
-        name: c.querySelector('.device-name')?.textContent ?? '',
+        title: c.querySelector('.mini-title')?.textContent ?? '',
+        note: c.querySelector('.mini-note')?.textContent ?? '',
         caption: c.querySelector('.device-caption')?.textContent ?? '',
         shellWidth: c.querySelector('.device-shell')?.getBoundingClientRect().width ?? 0,
-        title: c.querySelector('.mini-title')?.textContent ?? '',
-        desc: c.querySelector('.mini-desc')?.textContent ?? '',
-        note: c.querySelector('.mini-note')?.textContent ?? '',
-        materials: [...c.querySelectorAll('.mini-materials li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim()),
-        buttons: [...c.querySelectorAll('.mini-primary, .mini-ghost')].map((b) => b.textContent.trim()),
+        screenButtons: c.querySelectorAll('.device-screen button').length,
+        openButtons: [...c.querySelectorAll(':scope > button')].map((b) => b.textContent.trim()),
+        materials: c.querySelectorAll('.mini-materials li').length,
       })),
-      matrixRows: document.querySelectorAll('.compare-matrix tbody tr').length,
-      matrixHeader: [...document.querySelectorAll('.compare-matrix thead th')].map((t) => t.textContent.trim()),
+      matrix: [...document.querySelectorAll('.compare-matrix tbody tr')].map((tr) =>
+        [...tr.querySelectorAll('td')].map((td) => td.textContent.trim())),
+      compareText: document.querySelector('.compare')?.textContent ?? '',
     }
   })
+  log('对照页标题:', compare.heading, '| 矩阵行:', compare.matrix.length)
+  expect(compare.heading.includes('一个任务，三台设备'), '对照页标题不正确')
+  expect(compare.columns.map((c) => c.kind).join(',') === 'phone,tablet,desktop', '对照页三列顺序不正确')
+  expect(compare.columns.every((c) => c.title === real.title && c.note === real.note), '三端预览没有使用同一份真实任务数据')
+  expect(compare.columns.every((c) => c.screenButtons === 0), '预览卡片内不应再出现假按钮')
+  expect(compare.columns.map((c) => c.openButtons.join('|')).join('/') === '在手机上打开/在平板上打开/在电脑上打开', '每端应只有一个进入真实界面的按钮')
+  expect(compare.columns[0].shellWidth < compare.columns[1].shellWidth && compare.columns[1].shellWidth < compare.columns[2].shellWidth, '三端预览宽度应递增')
+  expect(compare.columns[0].materials === 0 && compare.columns[1].materials > 0 && compare.columns[2].materials > 0, '预览信息密度应按端裁剪')
+  expect(!/拍板书|汇总全部材料|整理成报告/.test(compare.compareText), '对照页仍包含未实现能力文案')
+  const matrixByLabel = Object.fromEntries(compare.matrix.map((r) => [r[0], r.slice(1)]))
+  expect(matrixByLabel['读 PDF']?.join(',') === '只读,可批注,可批注', '能力矩阵的读 PDF 行不正确')
+  expect(matrixByLabel['AI 下一步与问材料']?.join(',') === '—,—,可', '能力矩阵的 AI 行不正确')
+  expect(matrixByLabel['课堂录音']?.join(',') === '可,—,可', '能力矩阵的录音行不正确')
 
-  log('对照页存在:', compare.present, '| 标题:', compare.heading)
-  if (!compare.present) { log('❌ 未找到三端对照视图'); process.exitCode = 1 }
-  else {
-    compare.devices.forEach((d) => {
-      log(`  ${d.name}(${d.kind}) 宽${Math.round(d.shellWidth)}px | 「${d.caption}」`)
-      log(`     标题:${d.title} | 描述:${d.desc}`)
-      log(`     断点:${d.note}`)
-      log(`     材料:${d.materials.length ? d.materials.join(' / ') : '（无）'}`)
-      log(`     可执行操作:${d.buttons.join('、')}`)
-    })
-    log('  能力矩阵表头:', compare.matrixHeader.join(' | '), '| 行数:', compare.matrixRows)
+  // ---------- 手机：真实界面只读 + 录音 ----------
+  await clickButton(page, '在手机上打开')
+  await page.waitForSelector('.app.device-phone .detail')
+  await sleep(400)
+  let state = await inspectWork(page)
+  log('手机真实界面:', JSON.stringify(state))
+  expect(new URL(page.url()).searchParams.get('device') === 'phone', '进入手机模式后 URL 应带 device=phone')
+  expect(state.dataDevice === 'phone' && state.deviceClass === 'device-phone', '未进入手机真实界面')
+  expect(state.deviceNote.includes('手机模式'), '缺少手机模式提示')
+  expect(state.hasRecord && state.hasMaterialOpen, '手机应保留录音采集与继续阅读')
+  expect(!state.hasAi && !state.hasPdfImport && !state.hasAudioImport && !state.hasDelete && !state.hasCitationEdit
+    && !state.hasExportBib && !state.hasReferenceSection && !state.hasAnnotationSection && !state.hasMaterialRemove,
+  '手机端仍露出桌面专属操作')
+  let reader = await openAndInspectReader(page)
+  log('手机 PDF 阅读器:', JSON.stringify(reader))
+  expect(reader.nonWhite > 1000, '手机端 PDF 未真实渲染')
+  expect(reader.readOnly === '只读' && reader.toolButtons === 0 && reader.paragraphNoteButtons === 0, '手机 PDF 阅读器应为只读')
 
-    const [phone, tablet, desktop] = compare.devices
-    const sameTitle = compare.devices.every((d) => d.title === real.title)
-    const sameNote = compare.devices.every((d) => d.note === real.note)
-    // 手机是轻量快捷操作（拍板书/记一句），电脑是重创作（整理成报告/汇总材料）
-    const phoneIsLight = phone.buttons.some((b) => b.includes('拍板书') || b.includes('记一句'))
-      && !phone.buttons.some((b) => b.includes('报告'))
-    const desktopIsHeavy = desktop.buttons.some((b) => b.includes('报告') || b.includes('汇总'))
-      && !desktop.buttons.some((b) => b.includes('拍板书'))
-    const tabletHasMaterials = tablet.materials.length > 0
-    const phoneNoMaterials = phone.materials.length === 0
-    const widthsAsc = phone.shellWidth < tablet.shellWidth && tablet.shellWidth < desktop.shellWidth
-    const matrixOk = compare.matrixRows >= 5 && compare.matrixHeader.length === 4
+  // 手机补一句备注，后面由电脑端验证读到同一份更新
+  await typeInto(page, '.note-area', '手机补的一句：周五前问老师')
+  await sleep(800)
+  expect((await inspectWork(page)).note === '手机补的一句：周五前问老师', '手机端不能编辑进度备注')
 
-    const ok = sameTitle && sameNote && phoneIsLight && desktopIsHeavy && tabletHasMaterials
-      && phoneNoMaterials && widthsAsc && matrixOk
-    log(ok
-      ? '✅ 三端对照成立：数据一致、呈现按设备裁剪、能力矩阵完整'
-      : `❌ 未达成：sameTitle=${sameTitle} sameNote=${sameNote} phoneIsLight=${phoneIsLight} desktopIsHeavy=${desktopIsHeavy} tabletMat=${tabletHasMaterials} phoneNoMat=${phoneNoMaterials} widths=${widthsAsc} matrix=${matrixOk}`)
-    if (!ok) process.exitCode = 1
-  }
+  // ---------- 平板：可读可批注，但无桌面整理能力 ----------
+  await clickButton(page, '三端对照')
+  await page.waitForSelector('.compare-grid')
+  await clickButton(page, '在平板上打开')
+  await page.waitForSelector('.app.device-tablet .detail')
+  await sleep(400)
+  state = await inspectWork(page)
+  log('平板真实界面:', JSON.stringify(state))
+  expect(state.dataDevice === 'tablet' && state.deviceClass === 'device-tablet', '未进入平板真实界面')
+  expect(state.hasAnnotationSection && state.hasMaterialOpen, '平板应可查看批注并打开材料')
+  expect(!state.hasAi && !state.hasPdfImport && !state.hasAudioImport && !state.hasRecord && !state.hasDelete
+    && !state.hasCitationEdit && !state.hasExportBib && !state.hasReferenceSection,
+  '平板端仍露出电脑专属整理能力')
+  reader = await openAndInspectReader(page)
+  log('平板 PDF 阅读器:', JSON.stringify(reader))
+  expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.paragraphNoteButtons > 0, '平板阅读器应具备批注工具')
+  expect(state.note === '手机补的一句：周五前问老师', '平板没有读到手机端刚改的同一份任务')
 
-  await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-compare.png', fullPage: true })
-  log('截图已保存')
+  // ---------- 电脑：恢复全部能力 ----------
+  await clickButton(page, '三端对照')
+  await page.waitForSelector('.compare-grid')
+  await clickButton(page, '在电脑上打开')
+  await page.waitForSelector('.app.device-desktop .detail')
+  await sleep(400)
+  state = await inspectWork(page)
+  log('电脑真实界面:', JSON.stringify(state))
+  expect(state.dataDevice === 'desktop' && state.deviceClass === 'device-desktop', '未回到电脑真实界面')
+  expect(state.hasAi && state.hasPdfImport && state.hasAudioImport && state.hasDelete && state.hasCitationEdit
+    && state.hasExportBib && state.hasReferenceSection && state.hasAnnotationSection && state.hasRecord,
+  '电脑端没有恢复全部能力')
+  expect(state.note === '手机补的一句：周五前问老师', '电脑没有读到手机端刚改的同一份任务')
+  reader = await openAndInspectReader(page)
+  expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.paragraphNoteButtons > 0, '电脑阅读器应可批注')
+
+  // ---------- 真实视口响应：无参数时按窗口宽度自动切换，而不是只看演示开关 ----------
+  const autoPage = await browser.newPage()
+  await autoPage.setViewport({ width: 390, height: 844 })
+  await autoPage.goto(BASE, { waitUntil: 'networkidle2' })
+  await autoPage.waitForSelector('.detail')
+  await sleep(500)
+  let auto = await inspectWork(autoPage)
+  log('390px 自动识别:', JSON.stringify({ mode: auto.deviceClass, ai: auto.hasAi, record: auto.hasRecord, importPdf: auto.hasPdfImport }))
+  expect(auto.dataDevice === 'phone' && !auto.hasAi && auto.hasRecord && !auto.hasPdfImport, '390px 视口未自动进入手机能力视图')
+  expect(new URL(autoPage.url()).searchParams.get('device') === null, '自动识别不应依赖 URL 参数')
+  await autoPage.setViewport({ width: 1400, height: 1000 })
+  await sleep(500)
+  auto = await inspectWork(autoPage)
+  log('1400px 自动识别:', JSON.stringify({ mode: auto.deviceClass, ai: auto.hasAi, delete: auto.hasDelete, importPdf: auto.hasPdfImport }))
+  expect(auto.dataDevice === 'desktop' && auto.hasAi && auto.hasDelete && auto.hasPdfImport, '窗口变宽后未自动恢复电脑能力')
+  await autoPage.close()
+
+  await page.screenshot({ path: path.join(OUT_DIR, 'e2e-compare.png'), fullPage: true })
+  log(failed ? '❌ 三端能力验证存在未通过项' : '✅ 三端能力验证通过：真实界面按端裁剪，同一任务数据互通，视口自动适配')
+} catch (error) {
+  failed = true
+  log('❌ 三端能力验证异常:', error.stack || error.message)
 } finally {
   await browser.close()
 }
+if (failed) process.exitCode = 1

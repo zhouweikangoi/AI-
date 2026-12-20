@@ -41,6 +41,14 @@ node server.mjs
 - 点「加一句」手动记重点原话；点「AI 转写」调用已配置的语音模型整段转写（OpenAI 兼容 `/audio/transcriptions`）
 - 关闭或缩成悬浮小窗时会把当前秒数记为「上次做到」，换设备点「继续」直接从那一秒接着听
 
+### 三端能力差异（F10）
+- 窗口宽度自动决定当前端：`<640px` 手机、`640–1023px` 平板、`≥1024px` 电脑；也可在 URL 加 `?device=phone|tablet|desktop` 固定演示端
+- 「三端对照」页展示同一份任务在三种设备上的真实能力表；点「在手机上/平板上/电脑上打开」进入对应真界面（不是只改宽度）
+- **手机**：继续学习、记进度备注、录音；PDF 只读，不显示导入、引用导出、AI、删除与批注管理
+- **平板**：继续学习、读 PDF、划词高亮/段落笔记/手写与批注管理；不显示导入、录音、引用导出、AI、删除
+- **电脑**：全部功能，包括导入 PDF/音频、录音、AI 下一步/问材料、引用管理与导出、删除任务
+- 三端共用同一份任务：在手机补的一句备注，切到平板/电脑后立即看到；能力表与界面裁剪同源于 `app/src/deviceModes.ts`
+
 ### 文献引用（对标 Zotero）
 - 导入 PDF 时自动读取文件属性里的标题/作者生成引用草稿
 - 任务页材料行点「引用」补全作者/标题/年份/来源/DOI/URL，实时预览 GB/T 7714 与 BibTeX
@@ -66,28 +74,54 @@ node server.mjs
 - **离线队列**：断网期间所有改动落本地并显示待同步数；恢复后自动补同步并记入离线事件日志
 - **配对码 + 写凭证**：6 位码用于加入，写操作需凭证，防止误写
 
-## 端到端测试（需先启动服务端）
+## 端到端测试（一键隔离运行）
 
 ```bash
 cd app
-node tests/e2e-sync-test.mjs             # 双设备同步：A 读到第 4 页，B 点开直接落在第 4 页
-node tests/e2e-conflict-test.mjs         # 两端改同一字段 → 冲突 → 人工确认后两端一致
-node tests/e2e-offline-test.mjs          # 模拟断网 → 修改排队 → 恢复自动补同步 → 另一设备收到
-node tests/e2e-pdf-test.mjs              # 阅读器渲染、翻页、页码落库
-node tests/e2e-compare-test.mjs          # 三端对照视图与能力矩阵
-node tests/e2e-reader-annotate-test.mjs  # 段落/高亮/笔记/手写/悬浮窗/引用/接续卡/批注跨设备同步
-node tests/e2e-audio-test.mjs            # 转写点句回听、倍速、悬浮小窗、断点时间、跨设备取回录音
-node tests/e2e-record-test.mjs           # 假麦克风录音 → 保存 .webm → 打开转写面板回放
-node tests/e2e-ai-test.mjs               # 本地规则/检索回退 + 真模型下一步/带引用问答/引用跳转（无 Key 自动跳过真模型部分）
+npm run build
+npm test
 ```
 
-生成演示截图：
+`npm test` 的入口是 `app/tests/run-e2e.mjs`：自动选空闲端口启动隔离服务端、使用系统临时目录的数据文件，逐个运行 9 套脚本；任一脚本失败即非零退出，结束后清理现场。不会读写 `server/data/spaces.json`，默认也不会调用真实模型。
+
+| 脚本 | 验证内容 |
+|---|---|
+| `e2e-sync-test.mjs` | 双设备同步：A 读到第 4 页，B 点开直接落在第 4 页 |
+| `e2e-conflict-test.mjs` | 两端改同一字段 → 冲突 → 人工确认后两端一致 |
+| `e2e-offline-test.mjs` | 模拟断网 → 修改排队 → 断网打开 PDF → 恢复自动补同步 → 另一设备收到 |
+| `e2e-pdf-test.mjs` | 阅读器渲染、翻页、页码落库 |
+| `e2e-compare-test.mjs` | 三端真实界面能力裁剪、同任务数据互通、390/1400px 自动适配；不再验证静态示意 |
+| `e2e-reader-annotate-test.mjs` | 段落/高亮/笔记/手写/悬浮窗/引用/接续卡/批注跨设备同步 |
+| `e2e-audio-test.mjs` | 转写点句回听、倍速、悬浮小窗、断点时间、跨设备取回录音 |
+| `e2e-record-test.mjs` | 假麦克风录音 → 保存 .webm → 打开转写面板回放 |
+| `e2e-ai-test.mjs` | 本地规则/检索回退 + 来源跳转；显式开启后验证真模型下一步与带引用问答 |
+
+常用环境变量：
+
+```powershell
+$env:CHROME_PATH = 'D:/Apps/Chrome/Application/chrome.exe'   # 默认 C:/Program Files/Google/Chrome/Application/chrome.exe
+$env:E2E_FILTER = 'compare'                                   # 只跑文件名包含 compare 的脚本
+$env:E2E_KEEP_GOING = '1'                                     # 某个失败后仍继续跑其余脚本
+
+# 显式开启真实模型验证（默认绝不读取本机其他工具的凭据，也不会产生模型费用）
+$env:E2E_REAL_AI = '1'
+$env:E2E_AI_BASE_URL = 'https://api.deepseek.com/v1'
+$env:E2E_AI_API_KEY = '<你的 Key>'
+$env:E2E_AI_MODEL = 'deepseek-chat'
+npm test
+```
+
+单独运行某条脚本时，需先启动 `http://127.0.0.1:8787`（或通过 `E2E_BASE` 指定地址）。测试截图输出到 `E2E_OUT_DIR`，默认系统临时目录下的 `jixu-e2e`。
+
+生成演示截图（需先启动服务端并构建）：
 
 ```bash
-cd app && node tests/capture-shots.mjs    # 输出到 ../screenshots/
+cd app
+node tests/capture-shots.mjs                # 输出到 ../screenshots/
+# 若要让 07 号截图使用真实模型回答，先设置上面四个 E2E_REAL_AI / E2E_AI_* 环境变量再运行
 ```
 
-> 测试用 Chromium 路径写在脚本顶部（`C:/Program Files/Google/Chrome/Application/chrome.exe`），其他机器按实际路径调整。
+> 默认 Chrome 路径为 Windows 常见安装位置；其他机器用 `CHROME_PATH` 指向本机 Chrome/Chromium 即可。
 
 ## 隐私与匿名
 

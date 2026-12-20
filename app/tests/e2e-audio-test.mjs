@@ -2,11 +2,10 @@
 // 导入音频 → 加转写句 → 点句子跳播 → 倍速 → 悬浮小窗 → 展开 → 断点时间
 // → 另一台设备从接续空间取到录音并点句回听
 import puppeteer from 'puppeteer-core'
-import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR, SAMPLE_WAV } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const WAV = fileURLToPath(new URL('../../samples/课堂录音示例.wav', import.meta.url))
+const WAV = SAMPLE_WAV
 
 const log = (...a) => console.log('[录音验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -132,7 +131,7 @@ try {
   const miniCur = await A.$eval('.mini-audio-cur', (el) => el.textContent).catch(() => 'NONE')
   log('悬浮听录音小窗:', miniOk, '当前句:', miniLine, '时间:', miniCur)
   if (!miniOk || !String(miniLine).includes('交叉熵')) throw new Error('悬浮小窗未显示当前句')
-  await A.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-audio-mini.png' })
+  await A.screenshot({ path: path.join(OUT_DIR, 'e2e-audio-mini.png') })
 
   // 小窗点「上一句」回到第 1 句
   await A.evaluate(() => [...document.querySelectorAll('.mini-window button')].find((b) => b.textContent.trim() === '上一句')?.click())
@@ -149,7 +148,7 @@ try {
   log('展开回面板:', JSON.stringify(stExpanded))
   if (!stExpanded || Math.abs(stExpanded.t) > 1) throw new Error('展开后未回到原时间点')
 
-  await A.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-audio-panel.png' })
+  await A.screenshot({ path: path.join(OUT_DIR, 'e2e-audio-panel.png') })
 
   // 关闭 → 任务页显示转写句数、断点时间
   await A.evaluate(() => [...document.querySelectorAll('.audio-actions button')].find((b) => b.textContent.trim() === '关闭')?.click())
@@ -206,7 +205,7 @@ try {
   const bState = await B.evaluate(() => { const a = document.querySelector('audio'); return a ? { t: a.currentTime, paused: a.paused } : null })
   log('B 端点第 1 句后播放状态:', JSON.stringify(bState))
   if (!bState || bState.t > 2 || bState.paused) throw new Error('B 端点句回听失败')
-  await B.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-audio-B.png' })
+  await B.screenshot({ path: path.join(OUT_DIR, 'e2e-audio-B.png') })
 
   const ok = errors.length === 0
   log('页面 JS 错误:', errors.slice(0, 8))

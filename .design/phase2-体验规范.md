@@ -1,6 +1,8 @@
 # Phase 2 体验规范 —「继续」（信息架构 · 文案减法 · 按钮落位）
 
 > 前置：Phase 1 已定 token / 顶栏白化 / 按钮视觉体系。本文只决定**说什么、放哪、什么顺序**，不新增视觉样式、不改数据逻辑。与 Phase 1 冲突处见 §G（6 条，前 3 条不改会让 e2e 变红）。
+>
+> **v1.3 修订（2026-12-20）**：F10 已从静态示意图升级为真实三端能力裁剪。§C 的对照页预览与 §F 的 compare 行按 `app/src/deviceModes.ts` 与 `app/tests/e2e-compare-test.mjs` 执行：预览内不放 `<button>`，不再保留「拍板书 / 报告 / 汇总」等未实现文案；`?device=phone|tablet|desktop` 进入真实界面。其余文案与视觉规范继续有效。
 
 ## 0. 语气与字数（写任何一句前先看）
 - **对学生说话，不对评委说话**：删「本系统 / 该功能 / 用户 / 请知悉 / 旨在 / 即可 / 支持… / 一键 / 自动帮你」；删一切解释"我们为什么这样设计"的句子。
@@ -126,7 +128,7 @@
 - D L21-26 `同一个任务，三种设备的样子` + 3 行说明→`一个任务，三台设备` + `同一份数据，三边能用的不一样`。
 - D L32/41/50 caption→`随手记`/`读材料`/`整理`；L33-51 `.device-bullets` 9 条删；L133 `在{label}上看真实界面`→`在{label}上打开`。
 - D L145-155 `（还没写描述）` 保留，`（没记断点）`→`（还没记）`，`.mini-foot` 两句删；L92-95 `.matrix-note` 删。
-- D L68-96 matrix 单元格 `需外接设备`→`外接设备`、`能看，不能批注`→`只看`；`.yes/.mid/.no` 类名不动；`拍板书`/`记一句`/`报告`/`汇总` 按钮文字必须留。
+- D L68-96（v1.3 已覆盖）：能力矩阵改由真实配置生成，只列已实现能力；预览卡内只用不可交互元素，唯一可点的是「在手机上/平板上/电脑上打开」。不再保留 `拍板书`/`报告`/`汇总` 等未实现文案。
 - K L27 `学习接续卡`→`接续卡`；L31 `.hint-line` 删；L36 `直接打开断点处`→`打开上次做到`；L40 `复制接续卡`→`复制`；L39 `关闭` 保留。
 - K L18/20→`已复制` / `复制失败，手动选文本复制`。
 - M1 L90 `继续阅读 · {file}`→`{file}`；L49/67 `小窗渲染失败`/`无法打开 PDF`→`打不开这份 PDF`；M2 L96 `正在听录音`→`录音`、L123 `点播放，当前句子会在这里跟着走`→`还没开始播`。
@@ -177,7 +179,7 @@
 |---|---|---|
 | ai | `新建`(含)、`.title-input`、**`page.$('textarea')` 第 1 个 = 描述**、`.material-open`、`.reader-actions` 内 `关闭`(精确)、`.ai-chip` 含 `未配置模型`/`真模型`、`.ai-card button` 含 `生成下一步`、`.ai-card .ai-card-head button` 忙态须匹配 `生成下一步\|重新生成\|提取材料\|思考中`、`.ai-steps li`（本地步骤须含 `第三章\|PDF\|批注\|断点`）、`.ask-meta` 含 `本地检索结果`、模型回答 meta 含 `生成`、`.source-chip`、`.cite-ref`→`.para-focus`、`.notice` 不含 `模型调用失败` 判为模型成功 | 区块换序（textarea 变备注）、`.ai-chip` 去词、忙态改「生成中…」、删 `.ai-card-head` 结构 |
 | audio | `开启接续`/`加入`(精确)、`.pair-title b`、`.code-input`、`.audio-sub` 含 `转写 0 句`/`转写 2 句`、`.transcript-tools button` 含 `加一句`、`.rate-btn` **精确 `1.5x`（4 个都要在）**、`.audio-actions button` 精确 `悬浮小窗`/`关闭`、`.seg-item .seg-time`、`.mini-window button` 精确 `上一句`/`展开`、`.material-open.audio` 含 `转写 2 句`、`.anchor-chip` 含 `00:0`、`.sync-state` 节点 | 倍速合并成循环按钮、`.anchor-chip` 格式改写、`.sync-state` 从 DOM 移除 |
-| compare | `.vs-btn` 含 `三端对照`（**必须可见可点**）、`.compare-head h2`、`.device-name/.device-caption/.device-bullets li`、`.mini-title/.mini-desc/.mini-note` 与真实值一致（空备注不能换默认词）、`.mini-primary/.mini-ghost`：手机含 `拍板书\|记一句` 且不含 `报告`；电脑含 `报告\|汇总` 且不含 `拍板书`、平板有 `.mini-materials li`、手机无、`.compare-matrix thead th` 4 列、`tbody tr` ≥5 | 页脚 `.vs-btn` 加 `hidden`、手机视图加材料列表、删 matrix 行 |
+| compare（v1.3）| `.vs-btn` 含 `三端对照`（可见可点）、`.compare-head h2`、三列 `.device-col.phone/.tablet/.desktop`、`.mini-title/.mini-note` 与真实值一致、`.device-screen button` 数量为 0、三个「在…上打开」进入真实界面、`.compare-matrix` 表头 4 列且 7 行。随后逐端断言真实能力：手机无 AI/导入/引用/删除且 PDF 只读+可录音；平板可批注但无导入/AI/引用；电脑全功能；手机改备注后平板/电脑读到；390/1400px 自动切换 | 恢复假按钮或未实现能力文案、预览页无法进入真界面、只在手机隐藏材料列表而不裁剪能力、只按 URL 切换而不能随视口自动适配 |
 | conflict | `开启接续`/`加入`(精确)、`新建`、`.code-input`、**`.switch input` 取页面第一个 `.switch`**、`.conflict-panel-title`/`.conflict-task`/`.conflict-field`/`.version-label`/`.version-body`、`.version` 第 2 个里的 `button`（`用这个`） | `.switch` 换位后非首个、`.switch` 条件渲染、`用这个` 改成图标 |
 | offline | `开启接续`/`加入`(精确)、`新建`、`.code-input`、`.switch input`(首个)、`.offline-banner/.offline-title/.offline-desc/.offline-log li` 节点、`.pending-chip`、**`textarea[0]`=描述 / `textarea[1]`=备注；B 端读「最后一个 textarea」=备注**、`.reader-page` 含 `页`、`关闭`(精确) | 换序（0/1 互换且"最后一个"变描述）、`.offline-*` 条件渲染、`.pending-chip` 改名 |
 | pdf | `新建`、`input[type=file][accept*="pdf"]`、`.material-list li`、`.material-page` 含 `第 3 页`、`.reader-page`、`.page-jump`、`.reader-canvas-wrap canvas`、`关闭`(精确) | 导入 PDF 收进菜单导致 input 卸载、`.material-page` 格式改写 |

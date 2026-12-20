@@ -2,11 +2,10 @@
 // 段落提取 → 划词高亮 → 段落锚点 → 批注文字 → 手写 → 悬浮小窗 → 关窗回看
 // → 引用自动生成/编辑 → 接续卡 → 另一台设备收到批注与段落断点
 import puppeteer from 'puppeteer-core'
-import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const PDF = fileURLToPath(new URL('../../samples/机器学习导论-第三章.pdf', import.meta.url))
+const PDF = SAMPLE_PDF
 
 const log = (...a) => console.log('[精读验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -108,7 +107,7 @@ try {
   const hlCount = (await A.$$('.ann-hl')).length
   log('高亮矩形数:', hlCount)
   if (hlCount < 1) throw new Error('点颜色后未出现高亮')
-  await A.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-reader-highlight.png' })
+  await A.screenshot({ path: path.join(OUT_DIR, 'e2e-reader-highlight.png') })
 
   // 2. 点段落 → 第 5 段设为断点
   await A.evaluate(() => document.querySelectorAll('.para-item .para-main')[4]?.click())
@@ -199,7 +198,7 @@ try {
   await A.evaluate(() => [...document.querySelectorAll('.modal-head button')].find((b) => b.textContent.trim() === '关闭')?.click())
   await sleep(300)
 
-  await A.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-reader-task.png' })
+  await A.screenshot({ path: path.join(OUT_DIR, 'e2e-reader-task.png') })
 
   // 9. 另一台设备加入，验证批注与段落断点同步
   const ctxB = await browser.createBrowserContext()

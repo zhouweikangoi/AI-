@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DIST = path.resolve(__dirname, '..', 'app', 'dist')
-const DATA_FILE = path.join(__dirname, 'data', 'spaces.json')
+const DATA_FILE = process.env.DATA_FILE
+  ? path.resolve(process.env.DATA_FILE)
+  : path.join(__dirname, 'data', 'spaces.json')
 const PORT = Number(process.env.PORT || 8787)
 
 let spaces = {}

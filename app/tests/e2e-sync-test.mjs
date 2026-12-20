@@ -1,9 +1,9 @@
 // 双设备协同验证（DOM 直接操作版，避免元素句柄在 React 重渲染中失效）
 import puppeteer from 'puppeteer-core'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const PDF = 'C:/Users/15200/AppData/Local/Temp/test-doc.pdf'
+const PDF = SAMPLE_PDF
 
 const log = (...a) => console.log('[协同验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -120,12 +120,13 @@ try {
   log('B 端打开落在:', bReader)
   log('B 端 canvas:', JSON.stringify(bCanvas))
 
-  await B.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-deviceB.png' })
+  await B.screenshot({ path: path.join(OUT_DIR, 'e2e-deviceB.png') })
 
   const ok = bTitles.includes('机器学习课程报告') && bMat.includes('4') && String(bReader).includes('4') && bCanvas.found && bCanvas.nonWhite > 0
   log(ok
     ? '✅ 闭环成立：A 读到的第 4 页已同步到 B，B 点开直接落在第 4 页'
     : '❌ 闭环未达成')
+  if (!ok) process.exitCode = 1
 } finally {
   await browser.close()
 }

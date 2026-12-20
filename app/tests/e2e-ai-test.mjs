@@ -3,14 +3,10 @@
 // B. 配置真实模型（若本机有可用 Key）：生成下一步、带 [编号] 引用回答、点引用跳回 PDF 页/段；
 //    模型不可用时必须优雅退回本地结果并明确提示，而不是报错空白。
 import puppeteer from 'puppeteer-core'
-import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { BASE, CHROME, OUT_DIR, SAMPLE_PDF, realAiSettings } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const PDF = fileURLToPath(new URL('../../samples/机器学习导论-第三章.pdf', import.meta.url))
+const PDF = SAMPLE_PDF
 
 const log = (...a) => console.log('[AI验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -114,17 +110,12 @@ try {
   await page.evaluate(() => [...document.querySelectorAll('.reader-actions button')].find((b) => b.textContent.trim() === '关闭')?.click())
   await sleep(500)
 
-  /* ---------- B. 真实模型（若本机配置了可用 Key） ---------- */
-  let keyInfo = null
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex-shim/models.json'), 'utf8').replace(/^\uFEFF/, ''))
-    const ds = cfg.models.find((m) => m.provider === 'openai' && /deepseek/.test(m.model) && !/TODO/.test(m.api_key))
-    if (ds) keyInfo = { baseUrl: ds.base_url, apiKey: ds.api_key, model: 'deepseek-chat' }
-  } catch { /* 无本机配置则跳过真实模型部分 */ }
+  /* ---------- B. 真实模型（仅显式设置 E2E_REAL_AI=1 与 E2E_AI_* 时） ---------- */
+  const keyInfo = realAiSettings()
 
   let modelWorked = null
   if (!keyInfo) {
-    log('本机未找到可用模型 Key，跳过真实模型部分（本地回退已通过）')
+    log('未启用真实模型（默认不读取本机凭据），跳过真实模型部分（本地回退已通过）')
   } else {
     await page.evaluate(({ baseUrl, apiKey, model }) => {
       localStorage.setItem('continuity.ai', JSON.stringify({ baseUrl, apiKey, model, asrBaseUrl: '', asrModel: '' }))
@@ -197,7 +188,7 @@ try {
         const pagePos = await page.$eval('.reader-page', (el) => el.textContent)
         const focus = await page.$$eval('.para-focus', (els) => els.length)
         log('点引用跳回:', pagePos, '段落选中框:', focus)
-        await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-ai-jump.png' })
+        await page.screenshot({ path: path.join(OUT_DIR, 'e2e-ai-jump.png') })
         if (!String(pagePos).includes('页')) throw new Error('引用点击未跳回 PDF')
         await page.evaluate(() => [...document.querySelectorAll('.reader-actions button')].find((b) => b.textContent.trim() === '关闭')?.click())
         await sleep(500)
@@ -208,13 +199,13 @@ try {
 
     await page.evaluate(() => document.querySelector('.ai-block')?.scrollIntoView({ block: 'center' }))
     await sleep(400)
-    await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-ai-real.png' })
+    await page.screenshot({ path: path.join(OUT_DIR, 'e2e-ai-real.png') })
   }
 
   const ok = errors.length === 0
   log('页面 JS 错误:', errors.slice(0, 8))
   log(ok
-    ? `✅ AI 助手闭环成立：本地规则/检索与来源跳转通过${modelWorked === true ? '，真模型下一步与带引用问答通过' : modelWorked === false ? '，真模型当前不可用已按设计优雅回退' : '（本机无 Key，跳过真模型）'}`
+    ? `✅ AI 助手闭环成立：本地规则/检索与来源跳转通过${modelWorked === true ? '，真模型下一步与带引用问答通过' : modelWorked === false ? '，真模型当前不可用已按设计优雅回退' : '（未启用真模型）'}`
     : '❌ AI 助手存在故障')
   if (!ok) process.exitCode = 1
 } finally {

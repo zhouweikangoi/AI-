@@ -46,6 +46,7 @@ logs/
 *.swp
 .DS_Store
 Thumbs.db
+*.miora
 
 # 构建产物
 dist/

@@ -1,9 +1,9 @@
 // 断网续传验证：断网 → 本地多次修改（待同步数增长）→ 恢复 → 自动补同步 → 另一设备收到
 import puppeteer from 'puppeteer-core'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const PDF = 'C:/Users/15200/AppData/Local/Temp/test-doc.pdf'
+const PDF = SAMPLE_PDF
 
 const log = (...a) => console.log('[断网验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -180,7 +180,7 @@ try {
   log('B 端任务标题:', bTitle)
   log('B 端断点备注:', bNote)
 
-  await A.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-offline-restored.png' })
+  await A.screenshot({ path: path.join(OUT_DIR, 'e2e-offline-restored.png') })
 
   // 判定
   const ok = serverAfter.tasks[0]?.title === '课程报告（离线改的标题）'
@@ -192,6 +192,7 @@ try {
   log(ok
     ? '✅ 断网续传闭环成立：离线改动全部补同步，另一设备完整收到'
     : '❌ 断网续传未达成闭环')
+  if (!ok) process.exitCode = 1
 } finally {
   await browser.close()
 }

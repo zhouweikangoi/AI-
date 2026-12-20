@@ -1,54 +1,41 @@
-import type { Task } from './types'
+import type { ReactNode } from 'react'
+import type { DeviceKind, Task } from './types'
 import { DEVICE_LABEL } from './types'
+import { CAPABILITY_ROWS, DEVICE_CAPABILITIES } from './deviceModes'
 
 interface Props {
   task: Task
-  /** 跳到指定设备的实际界面（切换真实窗口） */
-  onUseDevice?: (kind: 'phone' | 'tablet' | 'desktop') => void
+  /** 进入该设备的真实工作界面，启用对应的能力裁剪 */
+  onUseDevice?: (kind: DeviceKind) => void
 }
 
 /**
- * 三端对照：同一个任务在手机 / 平板 / 电脑上的样子。
- *
- * 同一份任务数据，三端呈现的信息密度与可执行的操作都不一样：
- * 手机只够快速查看与随手记，平板适合读材料，电脑才做整理与创作。
+ * 三端对照：同一份任务数据在三端的真实能力预览。
+ * 卡片里的按钮只是不可点的视觉预览；唯一可点的是「在…上打开」，进入真实界面。
+ * 能力表直接来自 deviceModes.ts，与 TaskDetail / PdfReader 的裁剪逻辑同源。
  */
 export default function DeviceCompare({ task, onUseDevice }: Props) {
   return (
     <section className="compare">
       <div className="compare-head">
         <h2>一个任务，三台设备</h2>
-        <p>同一份数据，三边能用的不一样</p>
+        <p>同一份任务数据，每台只露出适合它的操作。</p>
       </div>
 
       <div className="compare-grid">
-        <DeviceFrame
-          kind="phone" label="手机" width={250}
-          caption="随手记"
-          onUse={() => onUseDevice?.('phone')}
-        >
+        <DeviceFrame kind="phone" width={250} onUse={() => onUseDevice?.('phone')}>
           <PhoneView task={task} />
         </DeviceFrame>
-
-        <DeviceFrame
-          kind="tablet" label="平板" width={350}
-          caption="读材料"
-          onUse={() => onUseDevice?.('tablet')}
-        >
+        <DeviceFrame kind="tablet" width={350} onUse={() => onUseDevice?.('tablet')}>
           <TabletView task={task} />
         </DeviceFrame>
-
-        <DeviceFrame
-          kind="desktop" label="电脑" width={400}
-          caption="整理"
-          onUse={() => onUseDevice?.('desktop')}
-        >
+        <DeviceFrame kind="desktop" width={400} onUse={() => onUseDevice?.('desktop')}>
           <DesktopView task={task} />
         </DeviceFrame>
       </div>
 
       <div className="compare-matrix">
-        <div className="matrix-title">能力对照</div>
+        <div className="matrix-title">真实能力对照</div>
         <table>
           <thead>
             <tr>
@@ -59,26 +46,14 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>看任务与上次做到</td>
-              <td className="yes">完整</td><td className="yes">完整</td><td className="yes">完整</td>
-            </tr>
-            <tr>
-              <td>拍板书 / 录音</td>
-              <td className="yes">可</td><td className="mid">外接设备</td><td className="no">不适合</td>
-            </tr>
-            <tr>
-              <td>读材料并定位到某页</td>
-              <td className="mid">只看</td><td className="yes">可批注</td><td className="yes">可批注</td>
-            </tr>
-            <tr>
-              <td>长文写作与整理</td>
-              <td className="no">不适合</td><td className="mid">片段</td><td className="yes">完整</td>
-            </tr>
-            <tr>
-              <td>多材料汇总成报告</td>
-              <td className="no">不适合</td><td className="no">不适合</td><td className="yes">可</td>
-            </tr>
+            {CAPABILITY_ROWS.map((row) => (
+              <tr key={row.label}>
+                <td>{row.label}</td>
+                <td className={tone(row.phone)}>{row.phone}</td>
+                <td className={tone(row.tablet)}>{row.tablet}</td>
+                <td className={tone(row.desktop)}>{row.desktop}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -86,21 +61,27 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
   )
 }
 
+function tone(value: string): string {
+  if (value === '—') return 'no'
+  if (value === '只读') return 'mid'
+  return 'yes'
+}
+
 function DeviceFrame({
-  kind, label, width, caption, children, onUse,
+  kind, width, children, onUse,
 }: {
-  kind: 'phone' | 'tablet' | 'desktop'
-  label: string
+  kind: DeviceKind
   width: number
-  caption: string
-  children: React.ReactNode
+  children: ReactNode
   onUse?: () => void
 }) {
+  const label = DEVICE_LABEL[kind]
+  const cap = DEVICE_CAPABILITIES[kind]
   return (
     <div className={`device-col ${kind}`}>
       <div className="device-head">
         <span className="device-name">{label}</span>
-        <span className="device-caption">{caption}</span>
+        <span className="device-caption">{cap.tagline}</span>
       </div>
 
       <div className="device-shell" style={{ width }}>
@@ -108,20 +89,27 @@ function DeviceFrame({
           <span className="device-notch" />
           <span className="device-bar-label">{label}</span>
         </div>
-        <div className="device-screen">{children}</div>
+        <div className="device-screen" aria-hidden="true">{children}</div>
         {kind !== 'desktop' && <div className="device-home" />}
       </div>
 
       {onUse && (
-        <button className="btn small" onClick={onUse}>在{label}上打开</button>
+        <button
+          className="btn small"
+          onClick={onUse}
+          title={`进入真实的${label}界面，操作会按设备能力裁剪`}
+        >
+          在{label}上打开
+        </button>
       )}
     </div>
   )
 }
 
-/* ---------- 三种设备的呈现 ---------- */
+/* ---------- 三端预览：只用不可交互元素，避免示意图冒充真实按钮 ---------- */
 
 function PhoneView({ task }: { task: Task }) {
+  const materialCount = task.materials.length
   return (
     <div className="mini-view phone">
       <div className="mini-title">{task.title}</div>
@@ -130,10 +118,10 @@ function PhoneView({ task }: { task: Task }) {
         <span className="mini-label">上次做到</span>
         <div className="mini-note">{task.progress.note || '（还没记）'}</div>
       </div>
-      <button className="mini-primary">继续读</button>
+      <div className="mini-primary">继续</div>
       <div className="mini-row">
-        <button className="mini-ghost">拍板书</button>
-        <button className="mini-ghost">记一句</button>
+        <span className="mini-ghost">录音</span>
+        <span className="mini-ghost">{materialCount ? `材料 ${materialCount} 份 · 只读` : '记一句'}</span>
       </div>
     </div>
   )
@@ -160,7 +148,7 @@ function TabletView({ task }: { task: Task }) {
         <span className="mini-label">上次做到</span>
         <div className="mini-note">{task.progress.note || '（还没记）'}</div>
       </div>
-      <button className="mini-primary">打开材料接着读</button>
+      <div className="mini-primary">继续 · 批注</div>
     </div>
   )
 }
@@ -175,7 +163,6 @@ function DesktopView({ task }: { task: Task }) {
           <div className="mini-block">
             <span className="mini-label">材料（{task.materials.length}）</span>
             <ul className="mini-materials">
-              {task.materials.length === 0 && <li className="mini-empty">还没有材料</li>}
               {task.materials.map((m) => (
                 <li key={m.id}>
                   <span className="mini-mat-name">{m.name || '未命名材料'}</span>
@@ -187,17 +174,14 @@ function DesktopView({ task }: { task: Task }) {
         </div>
         <div>
           <div className="mini-block">
-            <span className="mini-label">备注</span>
+            <span className="mini-label">上次做到</span>
             <div className="mini-note">{task.progress.note || '（还没记）'}</div>
           </div>
-          <div className="mini-block">
-            <span className="mini-label">最近一次改动</span>
-            <div className="mini-meta">
-              {DEVICE_LABEL[task.progress.lastDevice]}上改的
-            </div>
+          <div className="mini-feature-list">
+            <span>AI 下一步 / 问材料</span>
+            <span>引用管理与导出</span>
+            <span>批注 / 录音 / 导入</span>
           </div>
-          <button className="mini-primary">整理成报告</button>
-          <button className="mini-ghost wide">汇总全部材料</button>
         </div>
       </div>
     </div>

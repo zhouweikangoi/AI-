@@ -4,15 +4,11 @@
 // 用法：node tests/capture-shots.mjs （需先启动 server/server.mjs 并已 npm run build）
 import puppeteer from 'puppeteer-core'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { BASE, CHROME, ROOT, SAMPLE_PDF, SAMPLE_WAV, realAiSettings } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const PDF = `${ROOT}/samples/机器学习导论-第三章.pdf`
-const WAV = `${ROOT}/samples/课堂录音示例.wav`
+const PDF = SAMPLE_PDF
+const WAV = SAMPLE_WAV
 const OUT = `${ROOT}/screenshots`
 
 const log = (...a) => console.log('[截图]', ...a)
@@ -51,13 +47,8 @@ const typeInto = async (page, selector, text, index = 0) => {
   await sleep(400)
 }
 
-const loadModelKey = () => {
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.codex-shim/models.json'), 'utf8').replace(/^\uFEFF/, ''))
-    const ds = cfg.models.find((m) => m.provider === 'openai' && /deepseek/.test(m.model) && !/TODO/.test(m.api_key))
-    return ds ? { baseUrl: ds.base_url, apiKey: ds.api_key, model: 'deepseek-chat' } : null
-  } catch { return null }
-}
+// 只有显式设置 E2E_REAL_AI=1 并提供 E2E_AI_* 时才调用真实模型。
+const loadModelKey = () => realAiSettings()
 
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new',

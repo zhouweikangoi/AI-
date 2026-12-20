@@ -389,12 +389,13 @@ label.btn { cursor: pointer; }
 .mini-mat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini-page { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .mini-empty { color: var(--muted); font-size: 11px; }
-.mini-primary { width: 100%; background: var(--brand); color: #fff; border: none; border-radius: var(--r-sm); padding: 8px; font-size: 12px; cursor: pointer; }
+.mini-primary { display: block; width: 100%; background: var(--brand); color: #fff; border: none; border-radius: var(--r-sm); padding: 8px; font-size: 12px; text-align: center; }
 .mini-row { display: flex; gap: 6px; margin-top: 6px; }
-.mini-ghost { flex: 1; background: var(--surface-sunken); color: var(--ink-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px; font-size: 11px; cursor: pointer; }
-.mini-ghost.wide { width: 100%; margin-top: 6px; }
+.mini-ghost { display: block; flex: 1; background: var(--surface-sunken); color: var(--ink-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px; font-size: 11px; text-align: center; }
 .mini-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .mini-meta { font-size: 11px; color: var(--muted); }
+.mini-feature-list { display: flex; flex-direction: column; gap: 4px; }
+.mini-feature-list span { font-size: 11px; line-height: 1.5; color: var(--brand-ink); background: var(--brand-soft); border-radius: var(--r-xs); padding: 3px 6px; }
 
 .compare-matrix { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 18px; }
 .matrix-title { font-size: 13px; font-weight: 600; margin-bottom: 10px; }
@@ -781,6 +782,13 @@ label.btn { cursor: pointer; }
 .footer-actions { display: flex; align-items: center; gap: 16px; }
 .vs-btn { border: none; background: none; padding: 0; font-size: 12px; color: var(--muted); cursor: pointer; }
 .vs-btn:hover, .vs-btn.active { color: var(--ink); text-decoration: underline; }
+.device-mode-note { font-size: 11px; color: var(--brand-ink); white-space: nowrap; }
+
+.reader-mode {
+  font-size: 11px; color: var(--brand-ink); background: var(--brand-soft);
+  border-radius: 999px; padding: 1px 8px; flex: none;
+}
+.ann-note-readonly { font-size: 12px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap; }
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1023px) {
@@ -845,3 +853,43 @@ label.btn { cursor: pointer; }
   .rate-btn::before { inset: -6px; }
   .footer { padding: 0 14px; }
 }
+
+/* ---------- 设备模式：在同窗口里进入真实的手机 / 平板界面（能力同步裁剪） ---------- */
+.app.device-phone .topbar,
+.app.device-phone .footer { width: 100%; max-width: 460px; margin-left: auto; margin-right: auto; }
+.app.device-phone .topbar { padding: 0 14px; }
+.app.device-phone .layout { grid-template-columns: 1fr; max-width: 460px; padding: 12px; gap: 12px; }
+.app.device-phone .sidebar { max-height: none; }
+.app.device-phone .task-list {
+  display: flex; align-items: center; gap: 6px; height: 52px; padding: 8px 10px; overflow-x: auto;
+}
+.app.device-phone .task-item {
+  flex: 0 0 auto; margin-bottom: 0; border: 1px solid var(--line);
+  border-radius: 999px; padding: 4px 12px; background: var(--surface);
+}
+.app.device-phone .task-item.active { border-color: var(--brand); background: var(--brand-soft); }
+.app.device-phone .task-note { display: none; }
+.app.device-phone .task-title { white-space: nowrap; font-size: 12px; }
+.app.device-phone .detail-head { flex-direction: column; align-items: stretch; }
+.app.device-phone .detail-head .head-actions { flex-wrap: wrap; }
+.app.device-phone .detail-head .head-actions .btn { flex: 1; }
+.app.device-phone .block { padding: 16px 0; }
+.app.device-phone .anchor-chip { flex-wrap: wrap; }
+.app.device-phone .anchor-chip .btn.primary { flex: 1 0 100%; width: 100%; height: 40px; }
+.app.device-phone .reader-main { flex-direction: column; }
+.app.device-phone .reader-side {
+  width: 100%; max-height: 32vh; border-right: none; border-bottom: 1px solid var(--line);
+}
+.app.device-phone .reader-overlay { align-items: flex-end; padding: 0; }
+.app.device-phone .reader-panel {
+  width: 100%; max-width: 460px; border-radius: var(--r-lg) var(--r-lg) 0 0; height: 92vh; max-height: 92vh;
+}
+.app.device-phone .reader-head { padding: 10px 14px; }
+.app.device-phone .reader-title { max-width: 40%; }
+.app.device-phone .footer { height: auto; min-height: 36px; flex-wrap: wrap; gap: 6px; padding: 6px 14px; }
+.app.device-phone .footer-actions { flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+
+.app.device-tablet .topbar,
+.app.device-tablet .footer { width: 100%; max-width: 980px; margin-left: auto; margin-right: auto; }
+.app.device-tablet .layout { grid-template-columns: 220px minmax(0, 1fr); max-width: 980px; }
+.app.device-tablet .footer { height: auto; min-height: 36px; flex-wrap: wrap; gap: 6px; padding-top: 6px; padding-bottom: 6px; }

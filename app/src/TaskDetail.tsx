@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Annotation, Citation, Material, Task, TranscriptSegment } from './types'
+import type { Annotation, Citation, DeviceKind, Material, Task, TranscriptSegment } from './types'
 import { DEVICE_LABEL, colorLabel, emptyCitation, formatSeconds, inferMaterialKind, liveAnnotations } from './types'
+import { DEVICE_CAPABILITIES } from './deviceModes'
 import { deleteFile, fingerprint, getFile, listPageLayouts, putFile } from './db'
 import { base64ToBlob, syncApi, type Pairing } from './sync'
 import { docKeyOf, indexPdfBlob } from './pdfIndex'
@@ -48,9 +49,11 @@ function normalizeTask(t: Task): Task {
  * 区块顺序：上次做到 → 材料 → 描述 → 批注 → 参考文献 → 下一步。
  */
 export default function TaskDetail({
-  task, pairing, notify, onSave, onDelete, demotePrimary = false,
+  task, device, pairing, notify, onSave, onDelete, demotePrimary = false,
 }: {
   task: Task
+  /** 当前端的真实能力：同一份任务在这里按设备裁剪操作，而不是只改样式 */
+  device: DeviceKind
   pairing: Pairing | null
   notify: (kind: 'ok' | 'err', text: string) => void
   onSave: (t: Task) => void
@@ -58,6 +61,7 @@ export default function TaskDetail({
   /** 冲突面板展开时，页内主按钮让给冲突面板里的「保留这个」 */
   demotePrimary?: boolean
 }) {
+  const caps = DEVICE_CAPABILITIES[device]
   const [draft, setDraft] = useState<Task>(() => normalizeTask(task))
   const [reader, setReader] = useState<ReaderState | null>(null)
   const [miniReader, setMiniReader] = useState<MiniReaderState | null>(null)
@@ -493,7 +497,7 @@ export default function TaskDetail({
         </div>
         <div className="head-actions">
           <button className="btn" onClick={() => setCardOpen(true)}>接续卡</button>
-          <button className="btn danger" onClick={onDelete}>删除任务</button>
+          {caps.deleteTask && <button className="btn danger" onClick={onDelete}>删除任务</button>}
         </div>
       </div>
 
@@ -524,31 +528,37 @@ export default function TaskDetail({
       <section className="block">
         <div className="block-head">
           <label className="block-label">材料</label>
-          <div className="head-actions">
-            <label className="btn small">
-              导入 PDF
-              <input
-                ref={pdfInputRef}
-                type="file"
-                accept="application/pdf,.pdf"
-                className="file-input-hidden"
-                aria-label="导入 PDF 文件"
-                onChange={(e) => void importPdf(e.target.files?.[0])}
-              />
-            </label>
-            <label className="btn small">
-              导入音频
-              <input
-                ref={audioInputRef}
-                type="file"
-                accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg,.aac"
-                className="file-input-hidden"
-                aria-label="导入音频文件"
-                onChange={(e) => void importAudio(e.target.files?.[0])}
-              />
-            </label>
-            <button className="btn small" onClick={() => setRecorderOpen(true)}>录音</button>
-          </div>
+          {(caps.importPdf || caps.importAudio || caps.record) && (
+            <div className="head-actions">
+              {caps.importPdf && (
+                <label className="btn small">
+                  导入 PDF
+                  <input
+                    ref={pdfInputRef}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    className="file-input-hidden"
+                    aria-label="导入 PDF 文件"
+                    onChange={(e) => void importPdf(e.target.files?.[0])}
+                  />
+                </label>
+              )}
+              {caps.importAudio && (
+                <label className="btn small">
+                  导入音频
+                  <input
+                    ref={audioInputRef}
+                    type="file"
+                    accept="audio/*,.mp3,.m4a,.wav,.webm,.ogg,.aac"
+                    className="file-input-hidden"
+                    aria-label="导入音频文件"
+                    onChange={(e) => void importAudio(e.target.files?.[0])}
+                  />
+                </label>
+              )}
+              {caps.record && <button className="btn small" onClick={() => setRecorderOpen(true)}>录音</button>}
+            </div>
+          )}
         </div>
         {draft.materials.length === 0 && (
           <p className="empty small">还没有材料</p>
@@ -603,7 +613,7 @@ export default function TaskDetail({
                 </div>
               )}
               <div className="material-actions">
-                {m.kind === 'pdf' && m.fileId && (
+                {caps.manageCitations && m.kind === 'pdf' && m.fileId && (
                   <button className="btn small ghost" onClick={() => setCitationFor(m.id)} title="编辑文献引用信息">
                     引用
                   </button>
@@ -611,7 +621,9 @@ export default function TaskDetail({
                 {m.kind === 'pdf' && annCount(m.id) > 0 && (
                   <span className="ann-count" title="这份材料上的批注数">{annCount(m.id)} 处批注</span>
                 )}
-                <button className="icon-btn" onClick={() => void removeMaterial(m)} aria-label="移除材料">×</button>
+                {caps.manageCitations && (
+                  <button className="icon-btn" onClick={() => void removeMaterial(m)} aria-label="移除材料">×</button>
+                )}
               </div>
             </li>
           ))}
@@ -632,8 +644,8 @@ export default function TaskDetail({
         />
       </section>
 
-      {/* 批注 */}
-      <section className="block">
+      {/* 批注：手机只读不展示管理区；平板与电脑可在任务页查看和定位 */}
+      {caps.annotatePdf && <section className="block">
         <div className="block-head">
           <label className="block-label">批注（{liveAnns.length}）</label>
         </div>
@@ -670,10 +682,10 @@ export default function TaskDetail({
             })}
           </ul>
         )}
-      </section>
+      </section>}
 
       {/* 参考文献 */}
-      <section className="block">
+      {caps.manageCitations && <section className="block">
         <div className="block-head">
           <label className="block-label">参考文献（{cite.entries.length}）</label>
           <div className="head-actions">
@@ -698,9 +710,9 @@ export default function TaskDetail({
             ))}
           </ul>
         )}
-      </section>
+      </section>}
 
-      <AiPanel
+      {caps.useAi && <AiPanel
         task={draft}
         settings={aiSettings}
         onUpdateSteps={updateSteps}
@@ -708,7 +720,7 @@ export default function TaskDetail({
         onJumpSource={(s) => void jumpToSource(s)}
         ensureIndexed={ensureIndexed}
         notify={notify}
-      />
+      />}
 
       {/* PDF 阅读器 */}
       {reader && (
@@ -732,6 +744,7 @@ export default function TaskDetail({
             setMiniReader({ blob: r.blob, name: r.name, materialId: r.materialId, page })
           }}
           onClose={() => setReader(null)}
+          readOnly={!caps.annotatePdf}
         />
       )}
 
@@ -764,6 +777,7 @@ export default function TaskDetail({
           material={audioMaterial}
           startAt={audio.startAt}
           aiSettings={aiSettings}
+          allowAi={caps.useAi}
           onTranscriptChange={(segs) => updateTranscript(audio.materialId, segs)}
           onDurationChange={(d) => updateDuration(audio.materialId, d)}
           onAnchorChange={(t) => updateAudioAnchor(audio.materialId, t)}
@@ -794,11 +808,11 @@ export default function TaskDetail({
         />
       )}
 
-      {recorderOpen && (
+      {recorderOpen && caps.record && (
         <Recorder onSaved={handleRecorded} onClose={() => setRecorderOpen(false)} />
       )}
 
-      {citeMaterial && (
+      {citeMaterial && caps.manageCitations && (
         <CitationEditor
           material={citeMaterial}
           onSave={(c) => saveCitation(citeMaterial.id, c)}

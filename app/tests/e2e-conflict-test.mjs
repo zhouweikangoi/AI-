@@ -1,9 +1,7 @@
 // F11 冲突人工确认验证：
 // A 与 B 同时改同一字段 → A 收到冲突提示 → 用户选择保留哪版 → 结果正确同步
 import puppeteer from 'puppeteer-core'
-
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
+import { BASE, CHROME } from './e2e-config.mjs'
 
 const log = (...a) => console.log('[冲突验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

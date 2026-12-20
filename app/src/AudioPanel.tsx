@@ -8,6 +8,8 @@ interface Props {
   material: Material
   startAt?: number
   aiSettings: AiSettings
+  /** 只有具备 AI 能力的端才显示 AI 转写；手动加句与回听不受影响 */
+  allowAi?: boolean
   onTranscriptChange: (segments: TranscriptSegment[]) => void
   onDurationChange?: (duration: number) => void
   /** 播放/跳转/暂停时上报进度，用于断点锚点（听到第几秒）同步到其他设备 */
@@ -28,7 +30,7 @@ const RATES = [1, 1.25, 1.5, 2]
  * - 可缩成悬浮小窗，边听边回任务页写笔记
  */
 export default function AudioPanel({
-  blob, material, startAt, aiSettings, onTranscriptChange, onDurationChange,
+  blob, material, startAt, aiSettings, allowAi = true, onTranscriptChange, onDurationChange,
   onAnchorChange, onMinimize, onClose, notify, onOpenSettings,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement>(null)
@@ -290,9 +292,11 @@ export default function AudioPanel({
               <span className="transcript-title">转写</span>
               <div className="transcript-tools">
                 <button className="btn small" onClick={addSegmentAtCurrent}>加一句</button>
-                <button className="btn small" onClick={() => void runAiTranscribe()} disabled={transcribing}>
-                  {transcribing ? 'AI 转写中…' : 'AI 转写'}
-                </button>
+                {allowAi && (
+                  <button className="btn small" onClick={() => void runAiTranscribe()} disabled={transcribing}>
+                    {transcribing ? 'AI 转写中…' : 'AI 转写'}
+                  </button>
+                )}
               </div>
             </div>
 

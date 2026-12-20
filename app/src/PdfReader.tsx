@@ -31,6 +31,8 @@ interface Props {
   onMeta?: (meta: { title?: string; author?: string }) => void
   onMinimize?: (page: number, paragraph?: number) => void
   onClose: () => void
+  /** 手机端只读：仍可翻页、选段落记断点，但不能新增/修改/删除批注 */
+  readOnly?: boolean
 }
 
 function clamp01(v: number): number {
@@ -103,6 +105,7 @@ async function loadOutline(doc: PDFDocumentProxy): Promise<OutlineItem[]> {
 export default function PdfReader({
   blob, fileName, materialId, docKey, startPage, startParagraph, annotations,
   onUpsertAnnotation, onDeleteAnnotation, onPageChange, onParagraphChange, onMeta, onMinimize, onClose,
+  readOnly = false,
 }: Props) {
   const pageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -295,7 +298,7 @@ export default function PdfReader({
   /* ---------- 划词与批注 ---------- */
 
   const handleMouseUp = () => {
-    if (tool !== 'select') return
+    if (readOnly || tool !== 'select') return
     const sel = window.getSelection()
     const tl = textLayerRef.current
     const pageEl = pageRef.current
@@ -347,7 +350,7 @@ export default function PdfReader({
 
   const addHighlight = (color: string) => {
     const sb = selectionBar
-    if (!sb) return
+    if (readOnly || !sb) return
     const now = new Date().toISOString()
     onUpsertAnnotation({
       id: crypto.randomUUID(), materialId, page, paragraph: sb.paragraph,
@@ -359,7 +362,7 @@ export default function PdfReader({
 
   const addNoteFromSelection = () => {
     const sb = selectionBar
-    if (!sb) return
+    if (readOnly || !sb) return
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
     onUpsertAnnotation({
@@ -374,6 +377,7 @@ export default function PdfReader({
   }
 
   const addNoteForParagraph = (p: PageParagraph) => {
+    if (readOnly) return
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
     onUpsertAnnotation({
@@ -388,10 +392,12 @@ export default function PdfReader({
   }
 
   const commitNote = (a: Annotation, note: string) => {
+    if (readOnly) return
     onUpsertAnnotation({ ...a, note, updatedAt: new Date().toISOString() })
   }
 
   const undoLast = () => {
+    if (readOnly) return
     const latest = [...anns].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     if (latest) onDeleteAnnotation(latest.id)
   }
@@ -446,7 +452,7 @@ export default function PdfReader({
   }
 
   const onPagePointerDown = (e: React.PointerEvent) => {
-    if (tool !== 'ink' || e.button !== 0) return
+    if (readOnly || tool !== 'ink' || e.button !== 0) return
     const pt = normPoint(e)
     if (!pt) return
     e.preventDefault()
@@ -457,7 +463,7 @@ export default function PdfReader({
   }
 
   const onPagePointerMove = (e: React.PointerEvent) => {
-    if (tool !== 'ink' || !draftInkRef.current) return
+    if (readOnly || tool !== 'ink' || !draftInkRef.current) return
     const pt = normPoint(e)
     if (!pt) return
     const last = draftInkRef.current[draftInkRef.current.length - 1]
@@ -467,7 +473,7 @@ export default function PdfReader({
   }
 
   const onPagePointerUp = () => {
-    if (tool !== 'ink') return
+    if (readOnly || tool !== 'ink') return
     const pts = draftInkRef.current
     draftInkRef.current = null
     setDraftInk([])
@@ -488,10 +494,11 @@ export default function PdfReader({
   const vbH = pageSize && pageSize.w > 0 ? Math.round((1000 * pageSize.h) / pageSize.w) : 1414
 
   return (
-    <div className="reader-overlay" role="dialog" aria-label="PDF 阅读器">
+    <div className="reader-overlay" role="dialog" aria-label={readOnly ? 'PDF 阅读器（只读）' : 'PDF 阅读器'}>
       <div className="reader-panel">
         <header className="reader-head">
           <span className="reader-title" title={fileName}>{fileName}</span>
+          {readOnly && <span className="reader-mode">只读</span>}
           <span className="reader-page">
             {status === 'ready' ? `第 ${page} / ${total} 页` : status === 'loading' ? '加载中…' : '打开失败'}
             {selectedParagraph != null && status === 'ready' && (
@@ -513,31 +520,35 @@ export default function PdfReader({
           {sidebarOpen && (
             <aside className="reader-side">
               <div className="reader-tools" role="toolbar" aria-label="阅读工具">
-                <div className="tool-group" role="group" aria-label="工具">
-                  <button
-                    className={tool === 'select' ? 'tool-btn active' : 'tool-btn'}
-                    onClick={() => { setTool('select'); draftInkRef.current = null; setDraftInk([]) }}
-                    title="选中文字后可高亮或批注"
-                  >文本</button>
-                  <button
-                    className={tool === 'ink' ? 'tool-btn active' : 'tool-btn'}
-                    onClick={() => { setTool('ink'); setSelectionBar(null); window.getSelection()?.removeAllRanges() }}
-                    title="在页面上手写"
-                  >画笔</button>
-                </div>
-                {tool === 'ink' && (
-                  <div className="color-row" role="group" aria-label="画笔颜色">
-                    {INK_COLORS.map((c) => (
+                {!readOnly && (
+                  <>
+                    <div className="tool-group" role="group" aria-label="工具">
                       <button
-                        key={c.key}
-                        className={inkColor === c.value ? 'color-dot active' : 'color-dot'}
-                        style={{ background: c.value }} title={`${c.label}色画笔`}
-                        onClick={() => setInkColor(c.value)} aria-label={`${c.label}色画笔`}
-                      />
-                    ))}
-                  </div>
+                        className={tool === 'select' ? 'tool-btn active' : 'tool-btn'}
+                        onClick={() => { setTool('select'); draftInkRef.current = null; setDraftInk([]) }}
+                        title="选中文字后可高亮或批注"
+                      >文本</button>
+                      <button
+                        className={tool === 'ink' ? 'tool-btn active' : 'tool-btn'}
+                        onClick={() => { setTool('ink'); setSelectionBar(null); window.getSelection()?.removeAllRanges() }}
+                        title="在页面上手写"
+                      >画笔</button>
+                    </div>
+                    {tool === 'ink' && (
+                      <div className="color-row" role="group" aria-label="画笔颜色">
+                        {INK_COLORS.map((c) => (
+                          <button
+                            key={c.key}
+                            className={inkColor === c.value ? 'color-dot active' : 'color-dot'}
+                            style={{ background: c.value }} title={`${c.label}色画笔`}
+                            onClick={() => setInkColor(c.value)} aria-label={`${c.label}色画笔`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <button className="btn small ghost" onClick={undoLast} disabled={anns.length === 0} title="删除最近一条批注">撤销</button>
+                  </>
                 )}
-                <button className="btn small ghost" onClick={undoLast} disabled={anns.length === 0} title="删除最近一条批注">撤销</button>
                 <button className="btn small ghost" onClick={() => setSidebarOpen(false)} title="收起侧栏">侧栏</button>
                 <button className="btn small ghost" onClick={() => void goTo(page - 1)} disabled={page <= 1} title="上一页（←）">上一页</button>
                 <button className="btn small ghost" onClick={() => void goTo(page + 1)} disabled={total > 0 && page >= total} title="下一页（→）">下一页</button>
@@ -579,7 +590,9 @@ export default function PdfReader({
                             <span className="para-no">§{p.index + 1}</span>
                             <span className="para-text">{flowText(p.text).slice(0, 110)}</span>
                           </button>
-                          <button className="para-note-btn" onClick={() => addNoteForParagraph(p)} title="为这一段写批注">批注</button>
+                          {!readOnly && (
+                            <button className="para-note-btn" onClick={() => addNoteForParagraph(p)} title="为这一段写批注">批注</button>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -620,15 +633,19 @@ export default function PdfReader({
                               第 {a.page} 页{a.paragraph != null ? ` · 第 ${a.paragraph + 1} 段` : ''} · {a.kind === 'ink' ? '手写' : a.kind === 'highlight' ? '高亮' : '批注'} · {colorLabel(a.color)}
                             </span>
                             <button className="link-btn" onClick={() => jumpToAnnotation(a)}>跳转</button>
-                            <button className="link-btn danger" onClick={() => onDeleteAnnotation(a.id)}>删除</button>
+                            {!readOnly && <button className="link-btn danger" onClick={() => onDeleteAnnotation(a.id)}>删除</button>}
                           </div>
                           {a.quote && <blockquote className="ann-quote">“{a.quote.slice(0, 90)}{a.quote.length > 90 ? '…' : ''}”</blockquote>}
                           {a.kind !== 'ink' && (
-                            <NoteEditor
-                              ann={a}
-                              autoFocus={focusNoteId === a.id}
-                              onCommit={(text) => commitNote(a, text)}
-                            />
+                            readOnly ? (
+                              a.note ? <div className="ann-note-readonly">{a.note}</div> : null
+                            ) : (
+                              <NoteEditor
+                                ann={a}
+                                autoFocus={focusNoteId === a.id}
+                                onCommit={(text) => commitNote(a, text)}
+                              />
+                            )
                           )}
                         </li>
                       ))}
@@ -708,7 +725,7 @@ export default function PdfReader({
                   </svg>
 
                   {/* 划词工具条 */}
-                  {selectionBar && tool === 'select' && (
+                  {!readOnly && selectionBar && tool === 'select' && (
                     <div
                       className="sel-bar"
                       style={{ left: selectionBar.left, top: selectionBar.top }}

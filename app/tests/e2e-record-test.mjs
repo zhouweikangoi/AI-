@@ -1,9 +1,8 @@
 // 录音功能验证（Chromium 假麦克风）：
 // 打开录音面板 → 开始录音（计时/音量条）→ 停止并保存 → 自动成为任务材料并打开转写面板
 import puppeteer from 'puppeteer-core'
-
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR } from './e2e-config.mjs'
 
 const log = (...a) => console.log('[录音验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -45,7 +44,7 @@ try {
   await page.waitForSelector('.recorder-panel', { timeout: 10000 })
   await sleep(400)
   log('录音面板已打开')
-  await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-record-idle.png' })
+  await page.screenshot({ path: path.join(OUT_DIR, 'e2e-record-idle.png') })
 
   await page.evaluate(() => [...document.querySelectorAll('.recorder-foot button')].find((b) => b.textContent.includes('开始录音'))?.click())
   await sleep(1200)
@@ -56,7 +55,7 @@ try {
   log('录音中提示:', hint, '| 计时:', timer, '| 音量条格数:', barCount)
   if (!String(timer).match(/\d{2}:\d{2}/) || String(timer).startsWith('00:00')) throw new Error('录音计时未走动')
   if (barCount < 10) throw new Error('音量条未渲染')
-  await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-record-live.png' })
+  await page.screenshot({ path: path.join(OUT_DIR, 'e2e-record-live.png') })
 
   await page.evaluate(() => [...document.querySelectorAll('.recorder-foot button')].find((b) => b.textContent.includes('停止并保存'))?.click())
   const panel = await waitFor(() => page.$('.audio-panel'), 15000)
@@ -85,7 +84,7 @@ try {
   if (!playState || playState.paused || playState.t <= 0.05) throw new Error('保存后的录音无法回放')
   await page.evaluate(() => document.querySelector('.audio-play')?.click())
   await sleep(200)
-  await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-record-saved.png' })
+  await page.screenshot({ path: path.join(OUT_DIR, 'e2e-record-saved.png') })
 
   // 关闭面板，任务页材料行应显示录音与时长
   await page.evaluate(() => [...document.querySelectorAll('.audio-actions button')].find((b) => b.textContent.trim() === '关闭')?.click())

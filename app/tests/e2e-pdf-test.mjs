@@ -1,10 +1,9 @@
 // 端到端验证：导入 PDF → 打开阅读器 → 跳页 → 断点自动记录 → 同步
 import puppeteer from 'puppeteer-core'
-import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = 'http://127.0.0.1:8787'
-const PDF = fileURLToPath(new URL('../../samples/机器学习导论-第三章.pdf', import.meta.url))
+const PDF = SAMPLE_PDF
 
 const log = (...a) => console.log('[验证]', ...a)
 
@@ -129,7 +128,7 @@ try {
   }
 
   // 截图存档
-  await page.screenshot({ path: 'C:/Users/15200/AppData/Local/Temp/e2e-reader.png' })
+  await page.screenshot({ path: path.join(OUT_DIR, 'e2e-reader.png') })
   log('截图已保存')
 } finally {
   await browser.close()
