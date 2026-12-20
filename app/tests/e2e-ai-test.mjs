@@ -6,10 +6,11 @@ import puppeteer from 'puppeteer-core'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = 'http://127.0.0.1:8787'
-const PDF = 'E:/python/project/人工智能挑战赛/新赛-软件创新大赛/samples/机器学习导论-第三章.pdf'
+const PDF = fileURLToPath(new URL('../../samples/机器学习导论-第三章.pdf', import.meta.url))
 
 const log = (...a) => console.log('[AI验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

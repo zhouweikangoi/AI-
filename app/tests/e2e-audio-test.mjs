@@ -2,10 +2,11 @@
 // 导入音频 → 加转写句 → 点句子跳播 → 倍速 → 悬浮小窗 → 展开 → 断点时间
 // → 另一台设备从接续空间取到录音并点句回听
 import puppeteer from 'puppeteer-core'
+import { fileURLToPath } from 'node:url'
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = 'http://127.0.0.1:8787'
-const WAV = 'E:/python/project/人工智能挑战赛/新赛-软件创新大赛/samples/课堂录音示例.wav'
+const WAV = fileURLToPath(new URL('../../samples/课堂录音示例.wav', import.meta.url))
 
 const log = (...a) => console.log('[录音验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

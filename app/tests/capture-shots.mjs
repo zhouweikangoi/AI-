@@ -6,10 +6,11 @@ import puppeteer from 'puppeteer-core'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = 'http://127.0.0.1:8787'
-const ROOT = 'E:/python/project/人工智能挑战赛/新赛-软件创新大赛'
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const PDF = `${ROOT}/samples/机器学习导论-第三章.pdf`
 const WAV = `${ROOT}/samples/课堂录音示例.wav`
 const OUT = `${ROOT}/screenshots`

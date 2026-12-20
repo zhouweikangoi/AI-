@@ -2,10 +2,11 @@
 // 段落提取 → 划词高亮 → 段落锚点 → 批注文字 → 手写 → 悬浮小窗 → 关窗回看
 // → 引用自动生成/编辑 → 接续卡 → 另一台设备收到批注与段落断点
 import puppeteer from 'puppeteer-core'
+import { fileURLToPath } from 'node:url'
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = 'http://127.0.0.1:8787'
-const PDF = 'E:/python/project/人工智能挑战赛/新赛-软件创新大赛/samples/机器学习导论-第三章.pdf'
+const PDF = fileURLToPath(new URL('../../samples/机器学习导论-第三章.pdf', import.meta.url))
 
 const log = (...a) => console.log('[精读验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

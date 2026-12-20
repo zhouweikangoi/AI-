@@ -1,9 +1,10 @@
 // 端到端验证：导入 PDF → 打开阅读器 → 跳页 → 断点自动记录 → 同步
 import puppeteer from 'puppeteer-core'
+import { fileURLToPath } from 'node:url'
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = 'http://127.0.0.1:8787'
-const PDF = 'C:/Users/15200/AppData/Local/Temp/test-doc.pdf'
+const PDF = fileURLToPath(new URL('../../samples/机器学习导论-第三章.pdf', import.meta.url))
 
 const log = (...a) => console.log('[验证]', ...a)
 
