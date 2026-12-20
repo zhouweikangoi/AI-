@@ -757,14 +757,22 @@ export default function App() {
           <button
             type="button"
             className={view === 'work' ? 'vs-btn active' : 'vs-btn'}
-            onClick={() => { location.hash = 'work'; setView('work') }}
+            onClick={() => {
+              location.hash = 'work'
+              setView('work')
+              window.scrollTo({ top: 0 })
+            }}
           >
             实际界面
           </button>
           <button
             type="button"
             className={view === 'compare' ? 'vs-btn active' : 'vs-btn'}
-            onClick={() => { location.hash = 'compare'; setView('compare') }}
+            onClick={() => {
+              location.hash = 'compare'
+              setView('compare')
+              window.scrollTo({ top: 0 })
+            }}
           >
             三端对照
           </button>

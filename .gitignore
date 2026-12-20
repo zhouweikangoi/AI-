@@ -67,3 +67,6 @@ server/data/
 
 # 例外：演示截图需要入库（计划书与答辩材料要引用）
 !screenshots/*.png
+
+# 最终提交产物（视频/PDF/压缩包等大文件，由 app/tools/demo 脚本重新生成）
+deliverables/

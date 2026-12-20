@@ -72,7 +72,7 @@ export default function CitationEditor({ material, onSave, onClose, notify }: Pr
             </label>
             <label className="field">
               <span>来源</span>
-              <input value={c.source} onChange={(e) => set('source', e.target.value)} placeholder="如：计算机学报 / 清华大学出版社" />
+            <input value={c.source} onChange={(e) => set('source', e.target.value)} placeholder="如：计算机学报 / 某出版社" />
             </label>
             <label className="field">
               <span>DOI</span>

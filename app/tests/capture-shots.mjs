@@ -204,7 +204,7 @@ try {
     return st.n >= 1 ? st.n : null
   }, 90000, 300)
   log('下一步条数:', steps ?? 0)
-  await A.type('.ask-input', '过拟合与欠拟合的区别是什么？', { delay: 5 })
+  await A.type('.ask-input', '过拟合和欠拟合有什么区别？', { delay: 5 })
   await A.evaluate(() => document.querySelector('.ask-form button')?.click())
   const ans = await waitFor(async () => {
     const b = await A.$('.ask-bubble.assistant')
@@ -215,6 +215,8 @@ try {
     })
   }, 90000, 400)
   log('AI 回答:', JSON.stringify(ans))
+  // 回答区可滚动：截图从回答开头展示，避免只看到末尾的“补充”
+  await A.evaluate(() => document.querySelector('.ask-log')?.scrollTo(0, 0))
   await A.evaluate(() => document.querySelector('.ai-block')?.scrollIntoView({ block: 'center' }))
   await sleep(500)
   await A.screenshot({ path: path.join(OUT, '07-AI问答与原文引用.png') })
@@ -242,6 +244,21 @@ try {
   const compareEl = await A.$('.compare')
   if (compareEl) await compareEl.screenshot({ path: path.join(OUT, '01-三端对照.png') })
   log('已保存 01-三端对照.png')
+
+  // ===== 01b / 01c 真实手机与平板界面：证明三端差异不是示意图 =====
+  for (const [mode, width, height, file] of [
+    ['phone', 430, 932, '01b-手机真实界面.png'],
+    ['tablet', 834, 1112, '01c-平板真实界面.png'],
+  ]) {
+    const D = await ctxA.newPage()
+    await D.setViewport({ width, height, deviceScaleFactor: 2 })
+    await D.goto(`${BASE}/?device=${mode}#work`, { waitUntil: 'networkidle2' })
+    await D.waitForSelector('.detail', { timeout: 15000 })
+    await sleep(800)
+    await D.screenshot({ path: path.join(OUT, file), fullPage: true })
+    log(`已保存 ${file}`)
+    await D.close()
+  }
 
   // ===== 02 断网续传 =====
   await A.evaluate(() => [...document.querySelectorAll('.vs-btn')].find((b) => b.textContent.includes('实际界面'))?.click())

@@ -75,11 +75,17 @@ try {
   if (!title.includes('.webm')) throw new Error('录音未保存为 webm 文件')
   if (!meta || !sub.match(/00:0\d/)) throw new Error('录音回放元数据未加载')
   await page.evaluate(() => document.querySelector('.audio-play')?.click())
-  await sleep(800)
-  const playState = await page.evaluate(() => {
-    const a = document.querySelector('.audio-panel audio')
-    return a ? { t: Number(a.currentTime.toFixed(2)), paused: a.paused } : null
-  })
+  // 回放起始可能受解码/调度影响，最多等 8 秒，而不是用一次固定 sleep 判死。
+  let playState = null
+  const playDeadline = Date.now() + 8000
+  while (Date.now() < playDeadline) {
+    playState = await page.evaluate(() => {
+      const a = document.querySelector('.audio-panel audio')
+      return a ? { t: Number(a.currentTime.toFixed(2)), paused: a.paused } : null
+    })
+    if (playState && !playState.paused && playState.t > 0.05) break
+    await sleep(150)
+  }
   log('录音回放:', JSON.stringify(playState))
   if (!playState || playState.paused || playState.t <= 0.05) throw new Error('保存后的录音无法回放')
   await page.evaluate(() => document.querySelector('.audio-play')?.click())
