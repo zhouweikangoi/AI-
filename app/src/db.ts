@@ -168,11 +168,25 @@ export async function listPageLayouts(docKey: string): Promise<StoredPageLayout[
   })
 }
 
-/** 计算内容指纹，用于识别材料是否在另一端被改动（F11 的前提） */
+/**
+ * 计算内容指纹，用于识别材料是否在另一端被改动（F11 的前提）。
+ * 局域网 http 下 crypto.subtle 不存在，退化用 FNV-1a 双种子哈希：
+ * 这里只需要「同一文件稳定得同一值」，不承担加密用途。
+ */
 export async function fingerprint(blob: Blob): Promise<string> {
   const buf = await blob.arrayBuffer()
-  const digest = await crypto.subtle.digest('SHA-256', buf)
-  return Array.from(new Uint8Array(digest).slice(0, 8))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
+  if (crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', buf)
+    return Array.from(new Uint8Array(digest).slice(0, 8))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+  }
+  const bytes = new Uint8Array(buf)
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < bytes.length; i++) {
+    h1 = Math.imul(h1 ^ bytes[i], 0x01000193) >>> 0
+    h2 = Math.imul(h2 + bytes[i] + 1, 0x85ebca6b) >>> 0
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')
 }

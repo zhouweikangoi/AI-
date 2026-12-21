@@ -468,6 +468,7 @@ label.btn { cursor: pointer; }
   color: var(--ink-2); padding: 2px 6px; cursor: pointer; flex-shrink: 0; margin-top: 1px; min-height: 28px;
 }
 .para-note-btn:hover { color: var(--brand-ink); border-color: var(--line-strong); background: var(--surface-sunken); }
+.para-hl-btn { color: var(--brand-ink); }
 .outline-btn {
   width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
   border: none; background: transparent; padding: 6px; border-radius: 6px; cursor: pointer;
@@ -496,6 +497,9 @@ label.btn { cursor: pointer; }
 /* pdf.js 文本层（透明文字，可划词选择） */
 .pdf-page .textLayer {
   --total-scale-factor: calc(var(--scale-factor, 1) * var(--user-unit, 1));
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
   position: absolute; inset: 0; overflow: hidden; line-height: 1; opacity: 1; z-index: 2;
   text-align: initial; letter-spacing: normal; word-spacing: normal; transform-origin: 0 0;
   -webkit-text-size-adjust: none; text-size-adjust: none;
@@ -503,6 +507,16 @@ label.btn { cursor: pointer; }
 .pdf-page .textLayer span, .pdf-page .textLayer br {
   color: transparent; position: absolute; white-space: pre; cursor: text;
   transform-origin: 0% 0%; user-select: text; -webkit-user-select: text;
+}
+/* 透明文字必须跟着画布一起缩放：否则字号固定，划词选到的字和看到的字对不上 */
+.pdf-page .textLayer > :not(.markedContent),
+.pdf-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
 }
 .pdf-page .textLayer ::selection { background: rgba(15, 118, 110, .3); color: transparent; }
 .pdf-page.tool-ink .textLayer { pointer-events: none; user-select: none; }
@@ -893,3 +907,66 @@ label.btn { cursor: pointer; }
 .app.device-tablet .footer { width: 100%; max-width: 980px; margin-left: auto; margin-right: auto; }
 .app.device-tablet .layout { grid-template-columns: 220px minmax(0, 1fr); max-width: 980px; }
 .app.device-tablet .footer { height: auto; min-height: 36px; flex-wrap: wrap; gap: 6px; padding-top: 6px; padding-bottom: 6px; }
+
+/* ---------- 学生动线优化：搜索、可勾选下一步、二段删除、首屏主按钮 ---------- */
+.task-search { padding: 8px 10px 0; }
+.task-search input { font-size: 12px; height: 30px; padding: 4px 9px; }
+.placeholder { gap: 4px; }
+.placeholder .empty.small { max-width: 320px; line-height: 1.7; }
+.placeholder .btn.primary { margin-top: 12px; }
+.btn.danger.armed,
+.btn.armed { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger.armed:hover,
+.btn.armed:hover { background: var(--danger-hover); border-color: var(--danger-hover); color: #fff; }
+.link-btn.armed { color: #fff; background: var(--danger); border-radius: 4px; padding: 1px 6px; }
+.link-btn.armed:hover { text-decoration: none; }
+.ai-steps { list-style: none; padding-left: 0; }
+.ai-steps li { display: grid; grid-template-columns: 15px minmax(0, 1fr); gap: 7px; align-items: start; }
+.ai-steps li input[type="checkbox"] { margin: 4px 0 0; accent-color: var(--brand); cursor: pointer; }
+.ai-steps li.is-done span { color: var(--muted); text-decoration: line-through; }
+.pair-code-row { flex-wrap: wrap; }
+
+/* ---------- 课程分组与截止日期 ---------- */
+.task-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.task-line .task-title { flex: 1; min-width: 0; }
+.task-due {
+  flex: none; font-size: 11px; line-height: 1.5; padding: 0 5px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-xs); color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.task-due.over,
+.task-due.today { border-color: var(--danger); color: var(--danger); }
+.task-due.soon { border-color: var(--wait); color: var(--wait); }
+.task-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px 3px; font-size: 11px; font-weight: 600; color: var(--muted);
+  letter-spacing: .04em;
+}
+.task-group-head:first-child { padding-top: 2px; }
+.task-group-count { font-weight: 500; font-variant-numeric: tabular-nums; }
+.task-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.meta-field { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.meta-label { font-size: 12px; color: var(--muted); flex: none; }
+.course-input {
+  width: 120px; font-size: 12px; height: 26px; padding: 2px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+}
+.course-input:hover { border-color: var(--line-strong); }
+.course-input:focus,
+.due-input:focus { border-color: var(--line-strong); outline: none; }
+.due-input {
+  font-size: 12px; height: 26px; padding: 2px 6px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+  color: var(--ink-2); font-variant-numeric: tabular-nums;
+}
+.due-chip {
+  font-size: 11px; padding: 1px 6px; border-radius: var(--r-xs);
+  border: 1px solid var(--line-strong); color: var(--muted);
+}
+.due-chip.over,
+.due-chip.today { border-color: var(--danger); color: var(--danger); }
+.due-chip.soon { border-color: var(--wait); color: var(--wait); }
+.mini-primary + .mini-feature-list { margin-top: 8px; }
+.app.device-phone .task-group-head { display: none; }
+.app.device-phone .task-line { gap: 4px; }
+.app.device-phone .course-input { width: 92px; }

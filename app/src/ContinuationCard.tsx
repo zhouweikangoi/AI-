@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { Task } from './types'
 import { buildContinuationCard } from './ai'
+import { copyText } from './platform'
 
 interface Props {
   task: Task
@@ -33,12 +34,9 @@ export default function ContinuationCard({ task, onClose, notify, onJumpAnchor }
   }, [])
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      notify('ok', '已复制')
-    } catch {
-      notify('err', '复制失败，手动选文本复制')
-    }
+    const r = await copyText(text)
+    notify(r === 'ok' ? 'ok' : 'err',
+      r === 'ok' ? '已复制' : '浏览器不让写剪贴板，请在上面手动选中复制')
   }
 
   return (

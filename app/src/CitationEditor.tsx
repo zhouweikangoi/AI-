@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Citation, Material } from './types'
 import { emptyCitation } from './types'
 import { formatBibtex, formatGB7714 } from './citations'
+import { copyText } from './platform'
 
 interface Props {
   material: Material
@@ -41,12 +42,9 @@ export default function CitationEditor({ material, onSave, onClose, notify }: Pr
   const preview = tab === 'gbt' ? gbt : bib
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(preview)
-      notify('ok', '已复制')
-    } catch {
-      notify('err', '复制失败，手动选文本复制')
-    }
+    const r = await copyText(preview)
+    notify(r === 'ok' ? 'ok' : 'err',
+      r === 'ok' ? '已复制' : '浏览器不让写剪贴板，请手动选中复制')
   }
 
   return (

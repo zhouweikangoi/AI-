@@ -1,5 +1,6 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { Task } from './types'
+import { uuid } from './platform'
 import {
   aiConfigured, askMaterials, collectSources, extractiveAnswer, generateSteps,
   heuristicSteps, rankSources, type AiSettings, type SourceRef,
@@ -18,11 +19,27 @@ interface Props {
   task: Task
   settings: AiSettings
   onUpdateSteps: (steps: string[]) => void
+  /** 勾选/取消某个下一步（做完的事要能划掉） */
+  onToggleStep: (step: string) => void
   onOpenSettings: () => void
   onJumpSource: (s: SourceRef) => void
   /** 给还没建索引的 PDF 提取段落文字（打开阅读器时也会自动建） */
   ensureIndexed: () => Promise<void>
   notify: (kind: 'ok' | 'err', text: string) => void
+}
+
+/** 问答记录按任务存在本机，刷新页面不至于一问全丢 */
+function chatKey(taskId: string): string {
+  return `continuity.aichat.${taskId}`
+}
+function loadChat(taskId: string): ChatBubble[] {
+  try {
+    const raw = localStorage.getItem(chatKey(taskId))
+    const list = raw ? JSON.parse(raw) : []
+    return Array.isArray(list) ? (list as ChatBubble[]) : []
+  } catch {
+    return []
+  }
 }
 
 /**
@@ -32,14 +49,30 @@ interface Props {
  *   答案里的编号和来源卡片都能点击，直接跳回 PDF 的那一页那一段或录音的那一句
  */
 export default function AiPanel({
-  task, settings, onUpdateSteps, onOpenSettings, onJumpSource, ensureIndexed, notify,
+  task, settings, onUpdateSteps, onToggleStep, onOpenSettings, onJumpSource, ensureIndexed, notify,
 }: Props) {
   const [stage, setStage] = useState<'idle' | 'indexing' | 'thinking'>('idle')
   const [stepsBusy, setStepsBusy] = useState(false)
   const [askBusy, setAskBusy] = useState(false)
   const [question, setQuestion] = useState('')
-  const [messages, setMessages] = useState<ChatBubble[]>([])
+  const [messages, setMessages] = useState<ChatBubble[]>(() => loadChat(task.id))
+  // 当前 messages 属于哪个任务：换任务时先切记录，避免把上一条任务的问答写进新任务的键里
+  const [chatTask, setChatTask] = useState(task.id)
   const logRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setChatTask(task.id)
+    setMessages(loadChat(task.id))
+  }, [task.id])
+
+  // 问答记录落 localStorage（只留最近 20 条，避免无限增长）
+  useEffect(() => {
+    if (chatTask !== task.id) return
+    try {
+      if (messages.length) localStorage.setItem(chatKey(chatTask), JSON.stringify(messages.slice(-20)))
+      else localStorage.removeItem(chatKey(chatTask))
+    } catch { /* 存不下不影响使用 */ }
+  }, [messages, chatTask, task.id])
 
   const configured = aiConfigured(settings)
 
@@ -81,7 +114,7 @@ export default function AiPanel({
     const q = question.trim()
     if (!q || askBusy) return
     setQuestion('')
-    setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', content: q }])
+    setMessages((prev) => [...prev, { id: uuid(), role: 'user', content: q }])
     scrollLog()
     setAskBusy(true)
     setStage('indexing')
@@ -92,7 +125,7 @@ export default function AiPanel({
       const ranked = rankSources(q, all, 5)
       if (!configured) {
         setMessages((prev) => [...prev, {
-          id: crypto.randomUUID(), role: 'assistant', engine: 'local',
+          id: uuid(), role: 'assistant', engine: 'local',
           content: extractiveAnswer(ranked), sources: ranked.slice(0, 3),
         }])
         scrollLog()
@@ -103,12 +136,12 @@ export default function AiPanel({
         // 引用编号 [n] 对应传入模型的第 n 条材料（即 ranked[n-1]）
         const srcs = ranked.length ? ranked : all.slice(0, 5)
         setMessages((prev) => [...prev, {
-          id: crypto.randomUUID(), role: 'assistant', engine: 'ai', content: answer, sources: srcs,
+          id: uuid(), role: 'assistant', engine: 'ai', content: answer, sources: srcs,
         }])
       } catch (err) {
         const msg = err instanceof Error ? err.message : '未知错误'
         setMessages((prev) => [...prev, {
-          id: crypto.randomUUID(), role: 'assistant', engine: 'local', failed: msg,
+          id: uuid(), role: 'assistant', engine: 'local', failed: msg,
           content: extractiveAnswer(ranked), sources: ranked.slice(0, 3),
         }])
       }
@@ -143,7 +176,20 @@ export default function AiPanel({
           </div>
           {task.nextSteps.length ? (
             <ol className="ai-steps">
-              {task.nextSteps.map((s, i) => <li key={i}>{s}</li>)}
+              {task.nextSteps.map((s, i) => {
+                const done = (task.nextStepsDone ?? []).includes(s)
+                return (
+                  <li key={`${i}-${s}`} className={done ? 'is-done' : undefined}>
+                    <input
+                      type="checkbox"
+                      checked={done}
+                      onChange={() => onToggleStep(s)}
+                      aria-label={done ? `取消完成：${s}` : `标记完成：${s}`}
+                    />
+                    <span>{s}</span>
+                  </li>
+                )
+              })}
             </ol>
           ) : (
             <p className="ai-empty">还没有建议</p>

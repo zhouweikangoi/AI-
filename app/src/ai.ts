@@ -1,5 +1,5 @@
 import type { Material, Task, TranscriptSegment } from './types'
-import { colorLabel, formatSeconds } from './types'
+import { colorLabel, dueInfo, formatSeconds } from './types'
 import { listPageLayouts } from './db'
 import { docKeyOf } from './pdfIndex'
 import { blobToBase64 } from './sync'
@@ -41,8 +41,12 @@ export function aiConfigured(s: AiSettings): boolean {
   return s.apiKey.trim().length > 0 && s.baseUrl.trim().length > 0 && s.model.trim().length > 0
 }
 
+/**
+ * 转写必须显式填转写模型：对话模型（deepseek-chat、gpt-4o-mini 等）没有
+ * /audio/transcriptions 接口，用它去转写只会得到 404。
+ */
 export function asrConfigured(s: AiSettings): boolean {
-  return s.apiKey.trim().length > 0 && (s.asrModel.trim().length > 0 || s.model.trim().length > 0)
+  return s.apiKey.trim().length > 0 && s.asrModel.trim().length > 0
 }
 
 function apiBase(): string {
@@ -348,6 +352,9 @@ export function buildContinuationCard(task: Task): string {
   const liveAnns = (task.annotations ?? []).filter((a) => !a.deleted)
   const lines: string[] = []
   lines.push(`【接续卡】${task.title}`)
+  if (task.course?.trim()) lines.push(`课程：${task.course.trim()}`)
+  const due = dueInfo(task.dueAt)
+  if (due) lines.push(`截止：${task.dueAt}（${due.text}）`)
   if (task.description.trim()) lines.push(`目标：${task.description.trim()}`)
   if (anchor && m) {
     const pos: string[] = [`《${m.name}》`]

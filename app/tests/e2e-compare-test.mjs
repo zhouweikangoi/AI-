@@ -1,6 +1,6 @@
 // F10 三端能力验证：不是看一张示意图，而是逐端进入真实界面，确认能力真的被裁剪。
-// 覆盖：对照页与真实任务同源、无假按钮/未实现能力；手机只读+录音；平板可批注；电脑全功能；
-// 三端共用同一份任务数据；真实视口变化自动切换设备模式。
+// 覆盖：对照页与真实任务同源、无假按钮/未实现能力；手机可导入+批注+AI（无手写/引用/删除）；
+// 平板加手写与引用；电脑全功能；三端共用同一份任务数据（含课程与截止日期）；视口自动切换。
 import puppeteer from 'puppeteer-core'
 import path from 'node:path'
 import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
@@ -8,6 +8,13 @@ import { BASE, CHROME, OUT_DIR, SAMPLE_PDF } from './e2e-config.mjs'
 const PDF = SAMPLE_PDF
 const log = (...a) => console.log('[三端验证]', ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** 本地自然日 + offset 天，返回 input[type=date] 需要的 YYYY-MM-DD */
+const ymd = (offset) => {
+  const d = new Date()
+  d.setDate(d.getDate() + offset)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new',
@@ -35,6 +42,17 @@ const typeInto = async (page, selector, text) => {
   await sleep(500)
 }
 
+/** 日期输入框用原生 setter 赋值：直接键盘输入在部分 Chrome 版本上会被日期控件吞掉 */
+const setDate = async (page, selector, value) => {
+  await page.$eval(selector, (el, v) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(el, v)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  }, value)
+  await page.evaluate((s) => document.querySelector(s)?.blur(), selector)
+  await sleep(600)
+}
+
 const inspectWork = (page) => page.evaluate(() => {
   const app = document.querySelector('.app')
   const buttons = [...document.querySelectorAll('button')].map((b) => b.textContent.replace(/\s+/g, ' ').trim())
@@ -56,6 +74,11 @@ const inspectWork = (page) => page.evaluate(() => {
     hasMaterialOpen: !!document.querySelector('.material-open'),
     note: document.querySelector('.note-area')?.value ?? '',
     title: document.querySelector('.title-input')?.value ?? '',
+    course: document.querySelector('.course-input')?.value ?? '',
+    dueAt: document.querySelector('.due-input')?.value ?? '',
+    dueChip: document.querySelector('.due-chip')?.textContent.trim() ?? '',
+    groupHeads: [...document.querySelectorAll('.task-group-head')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+    taskDues: [...document.querySelectorAll('.task-due')].map((e) => e.textContent.trim()),
   }
 })
 
@@ -73,6 +96,7 @@ const openAndInspectReader = async (page) => {
     return {
       readOnly: document.querySelector('.reader-mode')?.textContent.trim() ?? '',
       toolButtons: document.querySelectorAll('.reader-tools .tool-btn').length,
+      inkButton: [...document.querySelectorAll('.reader-tools .tool-btn')].some((b) => b.textContent.trim() === '画笔'),
       paragraphNoteButtons: document.querySelectorAll('.para-note-btn').length,
       nonWhite,
     }
@@ -104,12 +128,18 @@ try {
   await sleep(2200)
   await typeInto(page, '.note-area', '读到第 4 页，公式没懂')
   await sleep(900)
+  // 课程分组与截止日期：填入后侧栏应出现课程分组、任务行显示截止标签
+  await typeInto(page, '.course-input', '机器学习')
+  const dueDate = ymd(2)
+  await setDate(page, '.due-input', dueDate)
 
   const desktopReal = await inspectWork(page)
   const real = {
     title: desktopReal.title,
     desc: await page.$eval('.desc-area', (e) => e.value),
     note: desktopReal.note,
+    course: desktopReal.course,
+    dueAt: desktopReal.dueAt,
     matName: await page.$eval('.material-name', (e) => e.textContent ?? ''),
     matPage: await page.$eval('.material-page', (e) => e.textContent ?? ''),
   }
@@ -117,6 +147,9 @@ try {
   expect(desktopReal.dataDevice === 'desktop', '1600px 视口应自动识别为电脑端')
   expect(desktopReal.hasAi && desktopReal.hasPdfImport && desktopReal.hasDelete && desktopReal.hasCitationEdit && desktopReal.hasExportBib,
     '电脑端应具备 AI、导入、引用导出与删除等完整能力')
+  expect(real.course === '机器学习' && real.dueAt === dueDate, '课程与截止日期没有保存到任务上')
+  expect(desktopReal.groupHeads.some((h) => h.includes('机器学习')), '侧栏没有按课程分组')
+  expect(desktopReal.taskDues.length > 0, '任务行没有显示截止日期标签')
 
   // ---------- 对照页：与真实任务同源，只展示已实现能力 ----------
   await clickButton(page, '三端对照')
@@ -148,14 +181,18 @@ try {
   expect(compare.columns.every((c) => c.screenButtons === 0), '预览卡片内不应再出现假按钮')
   expect(compare.columns.map((c) => c.openButtons.join('|')).join('/') === '在手机上打开/在平板上打开/在电脑上打开', '每端应只有一个进入真实界面的按钮')
   expect(compare.columns[0].shellWidth < compare.columns[1].shellWidth && compare.columns[1].shellWidth < compare.columns[2].shellWidth, '三端预览宽度应递增')
-  expect(compare.columns[0].materials === 0 && compare.columns[1].materials > 0 && compare.columns[2].materials > 0, '预览信息密度应按端裁剪')
-  expect(!/拍板书|汇总全部材料|整理成报告/.test(compare.compareText), '对照页仍包含未实现能力文案')
+  expect(compare.columns[0].materials > 0 && compare.columns[1].materials > 0 && compare.columns[2].materials > 0, '手机也应能看到同一份材料')
+  expect(!/拍板书|汇总全部材料|整理成报告|只读/.test(compare.compareText), '对照页仍包含未实现或过时能力文案')
   const matrixByLabel = Object.fromEntries(compare.matrix.map((r) => [r[0], r.slice(1)]))
-  expect(matrixByLabel['读 PDF']?.join(',') === '只读,可批注,可批注', '能力矩阵的读 PDF 行不正确')
-  expect(matrixByLabel['AI 下一步与问材料']?.join(',') === '—,—,可', '能力矩阵的 AI 行不正确')
-  expect(matrixByLabel['课堂录音']?.join(',') === '可,—,可', '能力矩阵的录音行不正确')
+  expect(matrixByLabel['读 PDF、高亮与段落笔记']?.join(',') === '可,可,可', '能力矩阵的 PDF 批注行不正确')
+  expect(matrixByLabel['AI 下一步与问材料']?.join(',') === '可,可,可', '能力矩阵的 AI 行不正确')
+  expect(matrixByLabel['课堂录音']?.join(',') === '可,可,可', '能力矩阵的录音行不正确')
+  expect(matrixByLabel['手写批注']?.join(',') === '—,可,可', '能力矩阵的手写行不正确')
+  expect(matrixByLabel['引用编辑、复制 GB/T 7714']?.join(',') === '—,可,可', '能力矩阵的引用编辑行不正确')
+  expect(matrixByLabel['导出 .bib']?.join(',') === '—,—,可', '能力矩阵的导出 .bib 行不正确')
+  expect(matrixByLabel['删除任务']?.join(',') === '—,—,可', '能力矩阵的删除任务行不正确')
 
-  // ---------- 手机：真实界面只读 + 录音 ----------
+  // ---------- 手机：能导入、能批注、能问 AI；不做手写/引用整理/删除 ----------
   await clickButton(page, '在手机上打开')
   await page.waitForSelector('.app.device-phone .detail')
   await sleep(400)
@@ -164,21 +201,25 @@ try {
   expect(new URL(page.url()).searchParams.get('device') === 'phone', '进入手机模式后 URL 应带 device=phone')
   expect(state.dataDevice === 'phone' && state.deviceClass === 'device-phone', '未进入手机真实界面')
   expect(state.deviceNote.includes('手机模式'), '缺少手机模式提示')
-  expect(state.hasRecord && state.hasMaterialOpen, '手机应保留录音采集与继续阅读')
-  expect(!state.hasAi && !state.hasPdfImport && !state.hasAudioImport && !state.hasDelete && !state.hasCitationEdit
-    && !state.hasExportBib && !state.hasReferenceSection && !state.hasAnnotationSection && !state.hasMaterialRemove,
-  '手机端仍露出桌面专属操作')
+  expect(state.hasRecord && state.hasMaterialOpen && state.hasPdfImport && state.hasAudioImport && state.hasAi,
+    '手机应保留导入、录音、AI 与继续阅读')
+  expect(state.hasAnnotationSection && state.hasMaterialRemove, '手机应能查看批注并移除材料')
+  expect(!state.hasDelete && !state.hasCitationEdit && !state.hasExportBib && !state.hasReferenceSection,
+    '手机端仍露出桌面专属整理操作')
+  expect(state.course === real.course && state.dueAt === real.dueAt, '手机没有读到同一份任务的课程与截止日期')
+  expect(state.groupHeads.some((h) => h.includes('机器学习')), '手机侧栏没有课程分组信息')
   let reader = await openAndInspectReader(page)
   log('手机 PDF 阅读器:', JSON.stringify(reader))
   expect(reader.nonWhite > 1000, '手机端 PDF 未真实渲染')
-  expect(reader.readOnly === '只读' && reader.toolButtons === 0 && reader.paragraphNoteButtons === 0, '手机 PDF 阅读器应为只读')
+  expect(reader.readOnly === '' && reader.toolButtons === 1 && !reader.inkButton, '手机 PDF 应可高亮，但不提供手写工具')
+  expect(reader.paragraphNoteButtons > 0, '手机应能为段落写笔记')
 
   // 手机补一句备注，后面由电脑端验证读到同一份更新
   await typeInto(page, '.note-area', '手机补的一句：周五前问老师')
   await sleep(800)
   expect((await inspectWork(page)).note === '手机补的一句：周五前问老师', '手机端不能编辑进度备注')
 
-  // ---------- 平板：可读可批注，但无桌面整理能力 ----------
+  // ---------- 平板：手机能力 + 手写 + 引用整理，仍不做导出与删除 ----------
   await clickButton(page, '三端对照')
   await page.waitForSelector('.compare-grid')
   await clickButton(page, '在平板上打开')
@@ -187,13 +228,14 @@ try {
   state = await inspectWork(page)
   log('平板真实界面:', JSON.stringify(state))
   expect(state.dataDevice === 'tablet' && state.deviceClass === 'device-tablet', '未进入平板真实界面')
-  expect(state.hasAnnotationSection && state.hasMaterialOpen, '平板应可查看批注并打开材料')
-  expect(!state.hasAi && !state.hasPdfImport && !state.hasAudioImport && !state.hasRecord && !state.hasDelete
-    && !state.hasCitationEdit && !state.hasExportBib && !state.hasReferenceSection,
-  '平板端仍露出电脑专属整理能力')
+  expect(state.hasAnnotationSection && state.hasMaterialOpen && state.hasAi && state.hasPdfImport && state.hasRecord
+    && state.hasCitationEdit && state.hasReferenceSection && state.hasMaterialRemove,
+  '平板应可读、批注、导入、录音并整理引用')
+  expect(!state.hasDelete && !state.hasExportBib, '平板端仍露出电脑专属的导出/删除能力')
   reader = await openAndInspectReader(page)
   log('平板 PDF 阅读器:', JSON.stringify(reader))
-  expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.paragraphNoteButtons > 0, '平板阅读器应具备批注工具')
+  expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.inkButton && reader.paragraphNoteButtons > 0,
+    '平板阅读器应具备批注与手写工具')
   expect(state.note === '手机补的一句：周五前问老师', '平板没有读到手机端刚改的同一份任务')
 
   // ---------- 电脑：恢复全部能力 ----------
@@ -209,8 +251,10 @@ try {
     && state.hasExportBib && state.hasReferenceSection && state.hasAnnotationSection && state.hasRecord,
   '电脑端没有恢复全部能力')
   expect(state.note === '手机补的一句：周五前问老师', '电脑没有读到手机端刚改的同一份任务')
+  expect(state.course === '机器学习' && state.dueAt === dueDate, '电脑没有读到同一份任务的课程与截止日期')
   reader = await openAndInspectReader(page)
-  expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.paragraphNoteButtons > 0, '电脑阅读器应可批注')
+  expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.inkButton && reader.paragraphNoteButtons > 0,
+    '电脑阅读器应可批注与手写')
 
   // ---------- 真实视口响应：无参数时按窗口宽度自动切换，而不是只看演示开关 ----------
   const autoPage = await browser.newPage()
@@ -220,7 +264,7 @@ try {
   await sleep(500)
   let auto = await inspectWork(autoPage)
   log('390px 自动识别:', JSON.stringify({ mode: auto.deviceClass, ai: auto.hasAi, record: auto.hasRecord, importPdf: auto.hasPdfImport }))
-  expect(auto.dataDevice === 'phone' && !auto.hasAi && auto.hasRecord && !auto.hasPdfImport, '390px 视口未自动进入手机能力视图')
+  expect(auto.dataDevice === 'phone' && auto.hasAi && auto.hasRecord && auto.hasPdfImport, '390px 视口未自动进入手机能力视图')
   expect(new URL(autoPage.url()).searchParams.get('device') === null, '自动识别不应依赖 URL 参数')
   await autoPage.setViewport({ width: 1400, height: 1000 })
   await sleep(500)

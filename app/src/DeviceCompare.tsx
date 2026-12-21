@@ -19,7 +19,7 @@ export default function DeviceCompare({ task, onUseDevice }: Props) {
     <section className="compare">
       <div className="compare-head">
         <h2>一个任务，三台设备</h2>
-        <p>同一份任务数据，每台只露出适合它的操作。</p>
+        <p>同一份任务数据，按每台设备的真实能力露出操作：手机能导入、能标重点、能问 AI；平板多一支笔和引用整理；电脑再做导出与删除。</p>
       </div>
 
       <div className="compare-grid">
@@ -109,19 +109,30 @@ function DeviceFrame({
 /* ---------- 三端预览：只用不可交互元素，避免示意图冒充真实按钮 ---------- */
 
 function PhoneView({ task }: { task: Task }) {
-  const materialCount = task.materials.length
   return (
     <div className="mini-view phone">
       <div className="mini-title">{task.title}</div>
       <div className="mini-desc">{task.description || '（还没写描述）'}</div>
       <div className="mini-block">
+        <span className="mini-label">材料（{task.materials.length}）</span>
+        <ul className="mini-materials">
+          {task.materials.length === 0 && <li className="mini-empty">还没有材料</li>}
+          {task.materials.map((m) => (
+            <li key={m.id}>
+              <span className="mini-mat-name">{m.name || '未命名材料'}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="mini-block">
         <span className="mini-label">上次做到</span>
         <div className="mini-note">{task.progress.note || '（还没记）'}</div>
       </div>
-      <div className="mini-primary">继续</div>
-      <div className="mini-row">
-        <span className="mini-ghost">录音</span>
-        <span className="mini-ghost">{materialCount ? `材料 ${materialCount} 份 · 只读` : '记一句'}</span>
+      <div className="mini-primary">继续 · 批注</div>
+      <div className="mini-feature-list">
+        <span>导入材料 / 录音</span>
+        <span>高亮 · 段落笔记</span>
+        <span>AI 问材料</span>
       </div>
     </div>
   )
@@ -148,7 +159,11 @@ function TabletView({ task }: { task: Task }) {
         <span className="mini-label">上次做到</span>
         <div className="mini-note">{task.progress.note || '（还没记）'}</div>
       </div>
-      <div className="mini-primary">继续 · 批注</div>
+      <div className="mini-primary">继续 · 手写</div>
+      <div className="mini-feature-list">
+        <span>手写批注</span>
+        <span>引用编辑 · 复制 GB/T 7714</span>
+      </div>
     </div>
   )
 }
@@ -179,8 +194,8 @@ function DesktopView({ task }: { task: Task }) {
           </div>
           <div className="mini-feature-list">
             <span>AI 下一步 / 问材料</span>
-            <span>引用管理与导出</span>
-            <span>批注 / 录音 / 导入</span>
+            <span>引用编辑与导出 .bib</span>
+            <span>导入 / 录音 / 删除任务</span>
           </div>
         </div>
       </div>

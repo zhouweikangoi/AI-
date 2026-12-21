@@ -3,6 +3,7 @@ import type { Material, TranscriptSegment } from './types'
 import { formatSeconds } from './types'
 import { fingerprint } from './db'
 import { pickAudioName } from './ai'
+import { canRecord, uuid } from './platform'
 
 interface SpeechResultLike { isFinal: boolean; 0: { transcript: string } }
 interface SpeechEventLike { resultIndex: number; results: ArrayLike<SpeechResultLike> }
@@ -136,7 +137,10 @@ export default function Recorder({ onSaved, onClose }: Props) {
     elapsedRef.current = 0
     setLevel(0)
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器不支持录音')
+      if (!canRecord()) {
+        // 局域网 http 下 navigator.mediaDevices 整体不存在，说清原因而不是笼统失败
+        throw new Error('这个地址不能录音：手机请用 https 或 localhost 打开')
+      }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       streamRef.current = stream
       const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
@@ -159,8 +163,8 @@ export default function Recorder({ onSaved, onClose }: Props) {
           try {
             const fp = await fingerprint(blob)
             const material: Material = {
-              id: crypto.randomUUID(), kind: 'audio', name: pickAudioName(),
-              locator: { timestamp: 0 }, fingerprint: fp, fileId: crypto.randomUUID(),
+              id: uuid(), kind: 'audio', name: pickAudioName(),
+              locator: { timestamp: 0 }, fingerprint: fp, fileId: uuid(),
               duration, transcript: liveRef.current, source: 'record',
             }
             await onSaved(material, blob)
@@ -211,10 +215,11 @@ export default function Recorder({ onSaved, onClose }: Props) {
     } catch (e) {
       cleanupMedia()
       const name = (e as { name?: string })?.name
+      const detail = e instanceof Error ? e.message : ''
       setPhase('error')
       setErrMsg(name === 'NotAllowedError'
         ? '没拿到麦克风权限，在地址栏放开后重试'
-        : '没能开始录音')
+        : detail || '没能开始录音')
     }
   }
 

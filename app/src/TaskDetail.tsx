@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Annotation, Citation, DeviceKind, Material, Task, TranscriptSegment } from './types'
-import { DEVICE_LABEL, colorLabel, emptyCitation, formatSeconds, inferMaterialKind, liveAnnotations } from './types'
+import { DEVICE_LABEL, colorLabel, dueInfo, emptyCitation, formatSeconds, inferMaterialKind, liveAnnotations } from './types'
 import { DEVICE_CAPABILITIES } from './deviceModes'
 import { deleteFile, fingerprint, getFile, listPageLayouts, putFile } from './db'
-import { base64ToBlob, syncApi, type Pairing } from './sync'
+import { base64ToBlob, isUploaded, markUploaded, syncApi, type Pairing } from './sync'
 import { docKeyOf, indexPdfBlob } from './pdfIndex'
 import { readPdfMeta } from './pdfjs'
 import PdfReader from './PdfReader'
@@ -17,6 +17,7 @@ import AiSettingsModal from './AiSettingsModal'
 import ContinuationCard from './ContinuationCard'
 import { collectCitations, citationFilled } from './citations'
 import { loadAiSettings, saveAiSettings, type AiSettings, type SourceRef } from './ai'
+import { copyText, uuid } from './platform'
 
 interface ReaderState {
   blob: Blob
@@ -38,6 +39,9 @@ interface AudioState {
   startAt: number
 }
 
+/** 课程输入框的候选列表 id（同一页面只会渲染一个任务详情） */
+const COURSE_LIST_ID = 'jixu-course-options'
+
 function normalizeTask(t: Task): Task {
   return { ...t, annotations: t.annotations ?? [], materials: t.materials ?? [] }
 }
@@ -49,7 +53,8 @@ function normalizeTask(t: Task): Task {
  * 区块顺序：上次做到 → 材料 → 描述 → 批注 → 参考文献 → 下一步。
  */
 export default function TaskDetail({
-  task, device, pairing, notify, onSave, onDelete, demotePrimary = false,
+  task, device, pairing, notify, onSave, onDelete, demotePrimary = false, autoFocusTitle = false,
+  courseOptions = [],
 }: {
   task: Task
   /** 当前端的真实能力：同一份任务在这里按设备裁剪操作，而不是只改样式 */
@@ -60,6 +65,10 @@ export default function TaskDetail({
   onDelete: () => void
   /** 冲突面板展开时，页内主按钮让给冲突面板里的「保留这个」 */
   demotePrimary?: boolean
+  /** 刚新建的任务：标题直接进入可编辑状态 */
+  autoFocusTitle?: boolean
+  /** 已有课程名，作为课程输入框的候选，避免同一门课手打出两种写法 */
+  courseOptions?: string[]
 }) {
   const caps = DEVICE_CAPABILITIES[device]
   const [draft, setDraft] = useState<Task>(() => normalizeTask(task))
@@ -72,9 +81,14 @@ export default function TaskDetail({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [cardOpen, setCardOpen] = useState(false)
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings())
+  // 删除类操作统一二段确认：第一次点击只是把按钮变成「再点一次删除」
+  const [confirmTaskDelete, setConfirmTaskDelete] = useState(false)
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
+  const confirmTimer = useRef<number | null>(null)
 
   const pdfInputRef = useRef<HTMLInputElement>(null)
   const audioInputRef = useRef<HTMLInputElement>(null)
+  const titleRef = useRef<HTMLInputElement>(null)
   const taskIdRef = useRef(task.id)
   const dirtyRef = useRef(false)
   // 用 ref 镜像最新草稿：异步回写、失焦提交读到的都是最新值
@@ -89,6 +103,7 @@ export default function TaskDetail({
       setDraft(fresh)
       setReader(null); setMiniReader(null); setAudio(null); setMiniAudio(null)
       setRecorderOpen(false); setCitationFor(null); setCardOpen(false)
+      setConfirmTaskDelete(false); setConfirmRemoveId(null)
       return
     }
     if (!dirtyRef.current) {
@@ -97,6 +112,39 @@ export default function TaskDetail({
       setDraft(fresh)
     }
   }, [task])
+
+  // 新建任务：标题直接可编辑，省掉「再点一次输入框」
+  useEffect(() => {
+    if (!autoFocusTitle) return
+    const el = titleRef.current
+    if (!el) return
+    el.focus()
+    el.select()
+  }, [autoFocusTitle, task.id])
+
+  // 打开任务页时补传一次材料本体：覆盖「先导入材料、后开启接续」的顺序
+  useEffect(() => {
+    if (!pairing) return
+    let cancelled = false
+    void (async () => {
+      for (const m of draftRef.current.materials) {
+        if (cancelled) return
+        if (!m.fileId || !m.fingerprint) continue
+        if (isUploaded(pairing.code, m.fingerprint)) continue
+        const stored = await getFile(m.fileId)
+        if (!stored || cancelled) continue
+        try {
+          await syncApi.putFile(pairing.code, pairing.token, m.fingerprint, stored.name, stored.type, stored.blob)
+          markUploaded(pairing.code, m.fingerprint)
+        } catch { /* 网络不好时下次打开再试 */ }
+      }
+    })()
+    return () => { cancelled = true }
+  }, [pairing, task.id])
+
+  useEffect(() => () => {
+    if (confirmTimer.current !== null) window.clearTimeout(confirmTimer.current)
+  }, [])
 
   const set = <K extends keyof Task>(key: K, value: Task[K]) => {
     dirtyRef.current = true
@@ -133,8 +181,11 @@ export default function TaskDetail({
 
   const uploadIfPaired = async (fp: string, name: string, type: string, blob: Blob) => {
     if (!pairing) return
+    // 已经传过的文件不再重复传（服务端按哈希去重，但重复 PUT 仍要传整份 base64）
+    if (isUploaded(pairing.code, fp)) return
     try {
       await syncApi.putFile(pairing.code, pairing.token, fp, name, type, blob)
+      markUploaded(pairing.code, fp)
     } catch {
       notify('err', '已存本机，还没传到其他设备')
     }
@@ -149,6 +200,8 @@ export default function TaskDetail({
       try {
         const remote = await syncApi.getFile(pairing.code, m.fingerprint)
         const blob = base64ToBlob(remote.data, remote.type)
+        // 服务端已有这份文件，记一笔，避免之后又把它重新上传一遍
+        markUploaded(pairing.code, m.fingerprint)
         if (m.fileId) {
           await putFile({
             id: m.fileId, name: remote.name, type: remote.type,
@@ -168,7 +221,7 @@ export default function TaskDetail({
   const importPdf = async (file: File | undefined) => {
     if (!file) return
     try {
-      const fileId = crypto.randomUUID()
+      const fileId = uuid()
       const fp = await fingerprint(file)
       await putFile({
         id: fileId, name: file.name, type: file.type || 'application/pdf', size: file.size,
@@ -187,7 +240,7 @@ export default function TaskDetail({
         }
       } catch { /* 元数据读不到不影响导入 */ }
       const m: Material = {
-        id: crypto.randomUUID(), kind: 'pdf', name: file.name,
+        id: uuid(), kind: 'pdf', name: file.name,
         locator: { page: 1 }, fingerprint: fp, fileId, citation, source: 'import',
       }
       const next = [...draftRef.current.materials, m]
@@ -197,7 +250,7 @@ export default function TaskDetail({
     } catch {
       // 文件过大或存储失败时，退化为只记文件名
       const m: Material = {
-        id: crypto.randomUUID(), kind: 'pdf', name: file.name,
+        id: uuid(), kind: 'pdf', name: file.name,
         locator: { page: 1 }, fingerprint: '',
       }
       const next = [...draftRef.current.materials, m]
@@ -211,12 +264,12 @@ export default function TaskDetail({
   const importAudio = async (file: File | undefined) => {
     if (!file) return
     try {
-      const fileId = crypto.randomUUID()
+      const fileId = uuid()
       const fp = await fingerprint(file)
       const type = file.type || 'audio/mpeg'
       await putFile({ id: fileId, name: file.name, type, size: file.size, blob: file, addedAt: new Date().toISOString() })
       const m: Material = {
-        id: crypto.randomUUID(), kind: 'audio', name: file.name,
+        id: uuid(), kind: 'audio', name: file.name,
         locator: { timestamp: 0 }, fingerprint: fp, fileId, transcript: [], source: 'import',
       }
       const next = [...draftRef.current.materials, m]
@@ -245,6 +298,9 @@ export default function TaskDetail({
       setRecorderOpen(false)
       setAudio({ blob, materialId: material.id, startAt: 0 })
       await uploadIfPaired(material.fingerprint, material.name, blob.type || 'audio/webm', blob)
+      if ((material.transcript?.length ?? 0) === 0) {
+        notify('ok', '录音已保存；这次没有实时转写，可在面板里「AI 转写」或「加一句」补文字')
+      }
     } catch (e) {
       notify('err', e instanceof Error ? e.message : '没保存上，再试一次')
     }
@@ -255,18 +311,21 @@ export default function TaskDetail({
   const openReaderAt = async (m: Material, page: number, paragraph?: number) => {
     const blob = await loadMaterialBlob(m)
     if (!blob) {
-      notify('err', '本机没有这份材料，先在原来的设备打开一次')
+      notify('err', '这份材料还没传到接续空间：去导入它的设备上打开一次任务页，会自动补传')
       return
     }
+    // 本地有文件就顺手补传一次：服务端按哈希去重，重复上传不产生副本
+    if (m.fingerprint) void uploadIfPaired(m.fingerprint, m.name, blob.type || 'application/pdf', blob)
     setReader({ blob, name: m.name, materialId: m.id, docKey: docKeyOf(m), page, paragraph })
   }
 
   const openAudioAt = async (m: Material, startAt: number) => {
     const blob = await loadMaterialBlob(m)
     if (!blob) {
-      notify('err', '本机没有这段录音，先在原来的设备打开一次')
+      notify('err', '这段录音还没传到接续空间：去录制它的设备上打开一次任务页，会自动补传')
       return
     }
+    if (m.fingerprint) void uploadIfPaired(m.fingerprint, m.name, blob.type || 'audio/webm', blob)
     setAudio({ blob, materialId: m.id, startAt })
   }
 
@@ -369,11 +428,17 @@ export default function TaskDetail({
   const updateAudioAnchor = (materialId: string, timestamp: number) => {
     const nextMaterials = draftRef.current.materials.map((m) =>
       m.id === materialId ? { ...m, locator: { ...m.locator, timestamp } } : m)
+    const cur = draftRef.current.progress.anchor
+    // 录音只更新这份材料自己的位置；只有当断点本来就是空的、或本来就指向这份录音时，
+    // 才把它写成「上次做到」。否则刚在 PDF 记下的第几页第几段会被录音悄悄顶掉。
+    const takeOver = !cur || cur.materialId === materialId
     set('materials', nextMaterials)
     commit({
       ...draftRef.current,
       materials: nextMaterials,
-      progress: { ...draftRef.current.progress, anchor: { materialId, timestamp } },
+      progress: takeOver
+        ? { ...draftRef.current.progress, anchor: { materialId, timestamp } }
+        : draftRef.current.progress,
     })
   }
 
@@ -429,8 +494,46 @@ export default function TaskDetail({
   }
 
   const updateSteps = (steps: string[]) => {
+    // 重新生成时，已完成勾选只保留仍然存在的那几条
+    const kept = (draftRef.current.nextStepsDone ?? []).filter((d) => steps.includes(d))
     set('nextSteps', steps)
-    commit({ ...draftRef.current, nextSteps: steps })
+    set('nextStepsDone', kept)
+    commit({ ...draftRef.current, nextSteps: steps, nextStepsDone: kept })
+  }
+
+  const toggleStepDone = (step: string) => {
+    const done = draftRef.current.nextStepsDone ?? []
+    const nextDone = done.includes(step) ? done.filter((d) => d !== step) : [...done, step]
+    set('nextStepsDone', nextDone)
+    commit({ ...draftRef.current, nextStepsDone: nextDone })
+  }
+
+  /* ---------- 删除类操作：二段确认 ---------- */
+  const armConfirm = (reset: () => void, ms = 4000) => {
+    if (confirmTimer.current !== null) window.clearTimeout(confirmTimer.current)
+    confirmTimer.current = window.setTimeout(() => { reset(); confirmTimer.current = null }, ms)
+  }
+
+  const requestTaskDelete = () => {
+    if (!confirmTaskDelete) {
+      setConfirmTaskDelete(true)
+      armConfirm(() => setConfirmTaskDelete(false))
+      return
+    }
+    if (confirmTimer.current !== null) window.clearTimeout(confirmTimer.current)
+    setConfirmTaskDelete(false)
+    onDelete()
+  }
+
+  const requestRemoveMaterial = (m: Material) => {
+    if (confirmRemoveId !== m.id) {
+      setConfirmRemoveId(m.id)
+      armConfirm(() => setConfirmRemoveId(null))
+      return
+    }
+    if (confirmTimer.current !== null) window.clearTimeout(confirmTimer.current)
+    setConfirmRemoveId(null)
+    void removeMaterial(m)
   }
 
   const saveCitation = (materialId: string, citation: Citation) => {
@@ -441,12 +544,9 @@ export default function TaskDetail({
   }
 
   const copyGbt = async () => {
-    try {
-      await navigator.clipboard.writeText(cite.gbt)
-      notify('ok', `已复制 ${cite.entries.length} 条引用`)
-    } catch {
-      notify('err', '复制失败，手动选文本')
-    }
+    const r = await copyText(cite.gbt)
+    notify(r === 'ok' ? 'ok' : 'err',
+      r === 'ok' ? `已复制 ${cite.entries.length} 条引用` : '浏览器不让写剪贴板，请手动选中复制')
   }
 
   const exportBib = () => {
@@ -473,6 +573,7 @@ export default function TaskDetail({
     : ''
 
   const annCount = (materialId: string) => liveAnns.filter((a) => a.materialId === materialId).length
+  const due = dueInfo(draft.dueAt)
   const citeMaterial = citationFor ? draft.materials.find((m) => m.id === citationFor) : undefined
   const audioMaterial = audio ? draft.materials.find((m) => m.id === audio.materialId) : undefined
   const miniAudioMaterial = miniAudio ? draft.materials.find((m) => m.id === miniAudio.materialId) : undefined
@@ -482,6 +583,7 @@ export default function TaskDetail({
       <div className="detail-head">
         <div className="grow">
           <input
+            ref={titleRef}
             className="title-input"
             value={draft.title}
             onChange={(e) => set('title', e.target.value)}
@@ -494,10 +596,46 @@ export default function TaskDetail({
               {DEVICE_LABEL[task.progress.lastDevice]}上改的 · {new Date(task.updatedAt).toLocaleString('zh-CN')}
             </span>
           </div>
+          <div className="task-meta">
+            <label className="meta-field">
+              <span className="meta-label">课程</span>
+              <input
+                className="course-input"
+                list={COURSE_LIST_ID}
+                value={draft.course ?? ''}
+                onChange={(e) => { set('course', e.target.value); saveSoon() }}
+                onBlur={() => commitLatest()}
+                placeholder="如：机器学习"
+                aria-label="课程"
+              />
+            </label>
+            <label className="meta-field">
+              <span className="meta-label">截止</span>
+              <input
+                className="due-input"
+                type="date"
+                value={draft.dueAt ?? ''}
+                onChange={(e) => { set('dueAt', e.target.value); saveSoon() }}
+                onBlur={() => commitLatest()}
+                aria-label="截止日期"
+              />
+            </label>
+            {due && <span className={`due-chip ${due.tone}`}>{due.text}</span>}
+          </div>
+          <datalist id={COURSE_LIST_ID}>
+            {courseOptions.map((c) => <option key={c} value={c} />)}
+          </datalist>
         </div>
         <div className="head-actions">
           <button className="btn" onClick={() => setCardOpen(true)}>接续卡</button>
-          {caps.deleteTask && <button className="btn danger" onClick={onDelete}>删除任务</button>}
+          {caps.deleteTask && (
+            <button
+              className={confirmTaskDelete ? 'btn danger armed' : 'btn danger'}
+              onClick={requestTaskDelete}
+            >
+              {confirmTaskDelete ? '再点一次删除' : '删除任务'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -621,8 +759,19 @@ export default function TaskDetail({
                 {m.kind === 'pdf' && annCount(m.id) > 0 && (
                   <span className="ann-count" title="这份材料上的批注数">{annCount(m.id)} 处批注</span>
                 )}
-                {caps.manageCitations && (
-                  <button className="icon-btn" onClick={() => void removeMaterial(m)} aria-label="移除材料">×</button>
+                {confirmRemoveId === m.id ? (
+                  <button
+                    className="btn small danger armed"
+                    onClick={() => requestRemoveMaterial(m)}
+                    aria-label="确认移除这份材料"
+                  >确认移除</button>
+                ) : (
+                  <button
+                    className="icon-btn"
+                    onClick={() => requestRemoveMaterial(m)}
+                    aria-label="移除材料"
+                    title="移除这份材料（点两次确认）"
+                  >×</button>
                 )}
               </div>
             </li>
@@ -644,7 +793,7 @@ export default function TaskDetail({
         />
       </section>
 
-      {/* 批注：手机只读不展示管理区；平板与电脑可在任务页查看和定位 */}
+      {/* 批注：三端都能查看与定位；手机可高亮与写段落笔记，只是不提供手写 */}
       {caps.annotatePdf && <section className="block">
         <div className="block-head">
           <label className="block-label">批注（{liveAnns.length}）</label>
@@ -692,7 +841,7 @@ export default function TaskDetail({
             {cite.entries.length > 0 && (
               <>
                 <button className="btn small" onClick={() => void copyGbt()}>复制 GB/T 7714</button>
-                <button className="btn small" onClick={exportBib}>导出 .bib</button>
+                {caps.exportBib && <button className="btn small" onClick={exportBib}>导出 .bib</button>}
               </>
             )}
           </div>
@@ -716,6 +865,7 @@ export default function TaskDetail({
         task={draft}
         settings={aiSettings}
         onUpdateSteps={updateSteps}
+        onToggleStep={toggleStepDone}
         onOpenSettings={() => setSettingsOpen(true)}
         onJumpSource={(s) => void jumpToSource(s)}
         ensureIndexed={ensureIndexed}
@@ -745,6 +895,7 @@ export default function TaskDetail({
           }}
           onClose={() => setReader(null)}
           readOnly={!caps.annotatePdf}
+          allowInk={caps.ink}
         />
       )}
 

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { DeviceKind, Task } from './types'
-import { DEVICE_LABEL, emptyProgress, newTask } from './types'
+import { DEVICE_LABEL, dueInfo, emptyProgress, newTask } from './types'
 import { DEVICE_CAPABILITIES, deviceOverrideFromSearch } from './deviceModes'
-import { deleteTask, getTask, listTasks, putTask } from './db'
+import { deleteTask, getFile, getTask, listTasks, putTask } from './db'
 import { mergeTasks } from './merge'
+import { copyText, uuid } from './platform'
 import ConflictPanel from './ConflictPanel'
 import DeviceCompare from './DeviceCompare'
 import TaskDetail from './TaskDetail'
@@ -12,12 +13,15 @@ import {
   removeConflict, saveConflicts, type PendingConflict,
 } from './conflicts'
 import {
-  countPending, hasLocalChanges, loadBase, loadPairing, loadRevision,
-  saveBase, savePairing, saveRevision, setSimulatedOffline, syncApi, type Pairing,
+  countPending, hasLocalChanges, isUploaded, loadBase, loadPairing, loadRevision,
+  markUploaded, saveBase, savePairing, saveRevision, setSimulatedOffline, syncApi, type Pairing,
 } from './sync'
 
 type Notice = { kind: 'ok' | 'err'; text: string } | null
 type SyncStatus = 'off' | 'idle' | 'syncing' | 'error' | 'conflict' | 'offline'
+
+/** 首次建任务时提示「换设备要先开接续」，只提示一次 */
+const JIXU_HINT_KEY = 'continuity.hint.pairing'
 
 /** 离线事件：记录断网期间发生了什么、恢复后怎么处理（只在离线条里留最近 1 条） */
 interface OfflineEvent {
@@ -58,6 +62,10 @@ export default function App() {
   const [pending, setPending] = useState(0)
   const [offlineLog, setOfflineLog] = useState<OfflineEvent[]>([])
   const [pairOpen, setPairOpen] = useState(false)
+  // 刚建好的任务：让标题输入框自动获得焦点
+  const [autoFocusId, setAutoFocusId] = useState<string | null>(null)
+  // 任务列表检索
+  const [keyword, setKeyword] = useState('')
   const statusBtnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
   const openPairRef = useRef<HTMLButtonElement>(null)
@@ -84,7 +92,7 @@ export default function App() {
   // 记录离线事件，让断网期间发生了什么在界面上留痕
   const pushEvent = useCallback((kind: OfflineEvent['kind'], text: string) => {
     setOfflineLog((prev) => [
-      { id: crypto.randomUUID(), time: new Date().toLocaleTimeString('zh-CN'), kind, text },
+      { id: uuid(), time: new Date().toLocaleTimeString('zh-CN'), kind, text },
       ...prev,
     ].slice(0, 4))
   }, [])
@@ -354,6 +362,30 @@ export default function App() {
 
   const selected = tasks.find((t) => t.id === selectedId) ?? null
 
+  const liveTasks = tasks.filter((t) => !t.deleted)
+  const kw = keyword.trim().toLowerCase()
+  const shownTasks = kw
+    ? liveTasks.filter((t) =>
+      `${t.title} ${t.course ?? ''} ${t.progress.note} ${t.description}`.toLowerCase().includes(kw))
+    : liveTasks
+  // 按课程分组：有课程的排前面，未分类收在最后；组内保持最近编辑优先
+  const taskGroups: { course: string; tasks: Task[] }[] = []
+  for (const t of shownTasks) {
+    const course = (t.course ?? '').trim() || '未分类'
+    const group = taskGroups.find((g) => g.course === course)
+    if (group) group.tasks.push(t)
+    else taskGroups.push({ course, tasks: [t] })
+  }
+  taskGroups.sort((a, b) => Number(a.course === '未分类') - Number(b.course === '未分类'))
+  const courseOptions = [...new Set(liveTasks.map((t) => (t.course ?? '').trim()).filter(Boolean))].sort()
+  // 只要有人填了课程就显示分组头；全是未分类时不显示，列表保持干净
+  const showGroupHeads = taskGroups.some((g) => g.course !== '未分类')
+
+  // 光标只落到刚建的那条任务上，切走之后不再抢焦点
+  useEffect(() => {
+    if (autoFocusId && selectedId !== autoFocusId) setAutoFocusId(null)
+  }, [selectedId, autoFocusId])
+
   // 重新统计待同步条数，并在离线时记入离线事件
   const refreshPending = useCallback(async () => {
     const local = await listTasks()
@@ -391,8 +423,15 @@ export default function App() {
       await putTask(t)
       await refresh()
       setSelectedId(t.id)
+      // 新建后光标直接落到任务名，省掉「再点一次输入框」这一步
+      setAutoFocusId(t.id)
       await refreshPending()
       if (pairing) scheduleSync(pairing)
+      else if (!localStorage.getItem(JIXU_HINT_KEY)) {
+        // 首次建任务时提一次：想换设备接着做，得先开接续
+        localStorage.setItem(JIXU_HINT_KEY, '1')
+        setNotice({ kind: 'ok', text: '想换设备接着做？点右上角「未开启接续」开启' })
+      }
     } catch (e) {
       setNotice({ kind: 'err', text: `没建成任务：${e instanceof Error ? e.message : '未知错误'}` })
     }
@@ -408,6 +447,27 @@ export default function App() {
     if (pairing) scheduleSync(pairing)
   }
 
+  /**
+   * 补传本地材料本体：材料只在导入那一刻上传，先导入后开启接续的场景下，
+   * 另一台设备拿到的是「有材料但没有文件」。开启/加入接续后统一补一次。
+   */
+  const backfillFiles = useCallback(async (p: Pairing) => {
+    const all = await listTasks()
+    for (const t of all) {
+      for (const m of t.materials ?? []) {
+        if (!m.fileId || !m.fingerprint) continue
+        if (isUploaded(p.code, m.fingerprint)) continue
+        try {
+          const stored = await getFile(m.fileId)
+          if (!stored) continue
+          // 服务端按内容哈希去重，重复上传不会产生多余副本
+          await syncApi.putFile(p.code, p.token, m.fingerprint, stored.name, stored.type, stored.blob)
+          markUploaded(p.code, m.fingerprint)
+        } catch { /* 单个文件失败不影响其他材料，下次打开任务页会再试 */ }
+      }
+    }
+  }, [])
+
   const handlePairCreate = async () => {
     setBusy(true)
     joiningRef.current = true
@@ -419,6 +479,7 @@ export default function App() {
       await refresh()
       setPairing(p)
       setNotice({ kind: 'ok', text: `接续码 ${p.code}` })
+      void backfillFiles(p)
     } catch (e) {
       setNotice({ kind: 'err', text: e instanceof Error ? e.message : '建不了接续' })
     } finally {
@@ -427,8 +488,8 @@ export default function App() {
     }
   }
 
-  const handlePairJoin = async () => {
-    const code = codeInput.trim()
+  const handlePairJoin = async (rawCode?: string) => {
+    const code = (rawCode ?? codeInput).trim()
     if (!/^\d{6}$/.test(code)) { setNotice({ kind: 'err', text: '接续码是 6 位数字' }); return }
     setBusy(true)
     joiningRef.current = true
@@ -460,6 +521,7 @@ export default function App() {
         setConflicts(next)
       }
       setNotice({ kind: 'ok', text: '已加入，正在同步' })
+      void backfillFiles(p)
     } catch (e) {
       setNotice({ kind: 'err', text: e instanceof Error ? e.message : '加入失败' })
     } finally {
@@ -534,13 +596,41 @@ export default function App() {
     setNotice({ kind: 'ok', text: '先放着，不会被覆盖' })
   }
 
-  const copyPairCode = () => {
+  const copyPairCode = async () => {
     if (!pairing) return
-    navigator.clipboard?.writeText(pairing.code).then(
-      () => setNotice({ kind: 'ok', text: '已复制' }),
-      () => setNotice({ kind: 'err', text: '复制失败，手动选文本' }),
-    )
+    const r = await copyText(pairing.code)
+    setNotice(r === 'ok'
+      ? { kind: 'ok', text: '接续码已复制' }
+      : { kind: 'err', text: '这个浏览器不让写剪贴板，请手动记下接续码' })
   }
+
+  /** 加入链接：手机点一下就能加入，不用逐位输入 6 位码 */
+  const copyJoinLink = async () => {
+    if (!pairing) return
+    const url = new URL(location.href)
+    url.search = ''
+    url.hash = ''
+    url.searchParams.set('join', pairing.code)
+    const r = await copyText(url.toString())
+    setNotice(r === 'ok'
+      ? { kind: 'ok', text: '加入链接已复制，发给另一台设备打开即可' }
+      : { kind: 'err', text: '复制失败，请手动输入接续码' })
+  }
+
+  // 从分享链接进入（?join=123456）：自动加入，省掉手输接续码
+  const urlJoinRef = useRef(false)
+  useEffect(() => {
+    if (urlJoinRef.current || pairing) return
+    const code = new URLSearchParams(location.search).get('join') ?? ''
+    if (!/^\d{6}$/.test(code)) return
+    urlJoinRef.current = true
+    setCodeInput(code)
+    void handlePairJoin(code)
+    const cleaned = new URL(location.href)
+    cleaned.searchParams.delete('join')
+    history.replaceState(null, '', cleaned)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairing])
 
   // 三端对照不是只能看的示意图：「在手机上打开」会切到真实界面并启用对应能力裁剪。
   // ?device=... 让演示可复现、可分享，也便于端到端测试直接进入指定端。
@@ -615,7 +705,8 @@ export default function App() {
           <div className={pairing ? 'pair-branch' : 'pair-branch is-hidden'}>
             <div className="pair-code-row">
               <span className="pair-title">接续码 <b>{pairing?.code ?? ''}</b></span>
-              <button ref={copyCodeRef} type="button" className="btn small ghost" onClick={copyPairCode}>复制</button>
+              <button ref={copyCodeRef} type="button" className="btn small ghost" onClick={() => void copyPairCode()}>复制</button>
+              <button type="button" className="btn small ghost" onClick={() => void copyJoinLink()}>复制加入链接</button>
             </div>
             <div className="pair-sync-row">
               <span className={`sync-state ${syncStatus}`}>
@@ -678,29 +769,61 @@ export default function App() {
       <div className={view === 'compare' ? 'layout compare-layout' : 'layout'}>
         <aside className="panel sidebar">
           <div className="panel-head">
-            <span>我的任务</span>
+            <span>我的任务{liveTasks.length > 0 ? `（${liveTasks.length}）` : ''}</span>
             <button type="button" className="btn small" onClick={() => void handleCreate()}>新建</button>
           </div>
-          {tasks.length === 0 && <p className="empty small" style={{ padding: '10px 14px' }}>还没有任务</p>}
+          {liveTasks.length > 1 && (
+            <div className="task-search">
+              <input
+                type="search"
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder="搜任务名 / 备注"
+                aria-label="搜索任务"
+              />
+            </div>
+          )}
+          {liveTasks.length === 0 && <p className="empty small" style={{ padding: '10px 14px' }}>还没有任务</p>}
+          {liveTasks.length > 0 && shownTasks.length === 0 && (
+            <p className="empty small" style={{ padding: '10px 14px' }}>没有匹配的任务</p>
+          )}
           <ul className="task-list">
-            {tasks.filter((t) => !t.deleted).map((t) => (
-              <li
-                key={t.id}
-                className={t.id === selectedId ? 'task-item active' : 'task-item'}
-                role="button"
-                tabIndex={0}
-                aria-pressed={t.id === selectedId}
-                onClick={() => setSelectedId(t.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setSelectedId(t.id)
-                  }
-                }}
-              >
-                <div className="task-title">{t.title}</div>
-                {t.progress.note && <div className="task-note">{t.progress.note}</div>}
-              </li>
+            {taskGroups.map((g) => (
+              <Fragment key={g.course}>
+                {showGroupHeads && (
+                  <li className="task-group-head">
+                    <span>{g.course}</span>
+                    <span className="task-group-count">{g.tasks.length}</span>
+                  </li>
+                )}
+                {g.tasks.map((t) => {
+                  const due = dueInfo(t.dueAt)
+                  return (
+                    <li
+                      key={t.id}
+                      className={t.id === selectedId ? 'task-item active' : 'task-item'}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={t.id === selectedId}
+                      onClick={() => setSelectedId(t.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedId(t.id)
+                        }
+                      }}
+                    >
+                      <div className="task-line">
+                        <div className="task-title">{t.title || '未命名任务'}</div>
+                        {due && (
+                          <span className={`task-due ${due.tone}`} title={`截止 ${t.dueAt}`}>{due.short}</span>
+                        )}
+                      </div>
+                      {t.progress.note && <div className="task-note">{t.progress.note}</div>}
+                    </li>
+                  )
+                })}
+              </Fragment>
             ))}
           </ul>
         </aside>
@@ -722,12 +845,16 @@ export default function App() {
           ) : !selected ? (
             <div className="placeholder">
               <h2>开始第一个任务</h2>
+              <p className="empty small">把要读的 PDF、要听的录音放进来，换设备也能接着做</p>
+              <button type="button" className="btn primary" onClick={() => void handleCreate()}>新建学习任务</button>
             </div>
           ) : (
             <TaskDetail
               task={selected}
               device={device}
               pairing={pairing}
+              autoFocusTitle={autoFocusId === selected.id}
+              courseOptions={courseOptions}
               demotePrimary={conflicts.length > 0 || pairOpen}
               notify={(kind, text) => setNotice({ kind, text })}
               onSave={(next) => { void mutate(next) }}

@@ -148,6 +148,38 @@ export function saveRevision(rev: number): void {
 }
 
 /**
+ * 已上传到接续空间的文件指纹。
+ * 服务端按哈希去重，但重复 PUT 仍要传一遍整份文件的 base64，
+ * 大 PDF/录音每次打开任务页都重传一遍代价太高，这里记一笔便于跳过。
+ */
+const KEY_UPLOADED = 'continuity.uploaded'
+
+function loadUploadedMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(KEY_UPLOADED)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {}
+  } catch {
+    return {}
+  }
+}
+
+export function isUploaded(code: string, hash: string): boolean {
+  if (!hash) return false
+  return (loadUploadedMap()[code] ?? []).includes(hash)
+}
+
+export function markUploaded(code: string, hash: string): void {
+  if (!hash) return
+  try {
+    const map = loadUploadedMap()
+    const list = map[code] ?? []
+    if (!list.includes(hash)) map[code] = [...list, hash]
+    localStorage.setItem(KEY_UPLOADED, JSON.stringify(map))
+  } catch { /* 记不下就下次再传 */ }
+}
+
+/**
  * 任务「内容签名」：剔除 updatedAt、progress.updatedAt、progress.lastDevice 这些
  * 每次本地保存都会变化的系统字段，只保留用户可见的真实内容。
  * 同步判定与待同步计数都必须以它为准，否则每次保存都会被误判为「有新改动」。

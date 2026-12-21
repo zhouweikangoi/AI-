@@ -4,6 +4,7 @@ import type { Annotation, PageLayout, PageParagraph, Point, Rect } from './types
 import { HL_COLORS, INK_COLORS, colorLabel, flowText } from './types'
 import { getPdfjs, openPdf } from './pdfjs'
 import { indexRemainingPages, loadPageLayout } from './pdfIndex'
+import { uuid } from './platform'
 
 type RawOutline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>
 interface OutlineItem { title: string; page: number }
@@ -31,8 +32,10 @@ interface Props {
   onMeta?: (meta: { title?: string; author?: string }) => void
   onMinimize?: (page: number, paragraph?: number) => void
   onClose: () => void
-  /** 手机端只读：仍可翻页、选段落记断点，但不能新增/修改/删除批注 */
+  /** 只读：仍可翻页、选段落记断点，但不能新增/修改/删除批注 */
   readOnly?: boolean
+  /** 是否允许手写：手机上手指画不清，只给平板与电脑 */
+  allowInk?: boolean
 }
 
 function clamp01(v: number): number {
@@ -106,6 +109,7 @@ export default function PdfReader({
   blob, fileName, materialId, docKey, startPage, startParagraph, annotations,
   onUpsertAnnotation, onDeleteAnnotation, onPageChange, onParagraphChange, onMeta, onMinimize, onClose,
   readOnly = false,
+  allowInk = true,
 }: Props) {
   const pageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -139,6 +143,24 @@ export default function PdfReader({
   const draftInkRef = useRef<Point[] | null>(null)
   const [flashId, setFlashId] = useState<string | null>(null)
   const [focusNoteId, setFocusNoteId] = useState<string | null>(null)
+  // 删除批注二段确认：第一次点只是把按钮变成「确认删除」
+  const [confirmDelId, setConfirmDelId] = useState<string | null>(null)
+  const delTimerRef = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (delTimerRef.current !== null) window.clearTimeout(delTimerRef.current)
+  }, [])
+
+  const requestDeleteAnnotation = (id: string) => {
+    if (delTimerRef.current !== null) window.clearTimeout(delTimerRef.current)
+    if (confirmDelId !== id) {
+      setConfirmDelId(id)
+      delTimerRef.current = window.setTimeout(() => setConfirmDelId(null), 4000)
+      return
+    }
+    setConfirmDelId(null)
+    onDeleteAnnotation(id)
+  }
 
   const anns = useMemo(
     () => annotations.filter((a) => a.materialId === materialId && !a.deleted),
@@ -353,7 +375,7 @@ export default function PdfReader({
     if (readOnly || !sb) return
     const now = new Date().toISOString()
     onUpsertAnnotation({
-      id: crypto.randomUUID(), materialId, page, paragraph: sb.paragraph,
+      id: uuid(), materialId, page, paragraph: sb.paragraph,
       kind: 'highlight', color, quote: sb.text.slice(0, 500), rects: sb.rects,
       createdAt: now, updatedAt: now,
     })
@@ -364,7 +386,7 @@ export default function PdfReader({
     const sb = selectionBar
     if (readOnly || !sb) return
     const now = new Date().toISOString()
-    const id = crypto.randomUUID()
+    const id = uuid()
     onUpsertAnnotation({
       id, materialId, page, paragraph: sb.paragraph,
       kind: 'note', color: HL_COLORS[0].value, quote: sb.text.slice(0, 500), rects: sb.rects, note: '',
@@ -376,10 +398,21 @@ export default function PdfReader({
     setFocusNoteId(id)
   }
 
+  const addHighlightForParagraph = (p: PageParagraph) => {
+    if (readOnly) return
+    const now = new Date().toISOString()
+    onUpsertAnnotation({
+      id: uuid(), materialId, page, paragraph: p.index,
+      kind: 'highlight', color: HL_COLORS[0].value, quote: flowText(p.text).slice(0, 500),
+      createdAt: now, updatedAt: now,
+    })
+    setSelectedParagraph(p.index)
+  }
+
   const addNoteForParagraph = (p: PageParagraph) => {
     if (readOnly) return
     const now = new Date().toISOString()
-    const id = crypto.randomUUID()
+    const id = uuid()
     onUpsertAnnotation({
       id, materialId, page, paragraph: p.index,
       kind: 'note', color: HL_COLORS[0].value, quote: flowText(p.text).slice(0, 500), note: '',
@@ -452,7 +485,7 @@ export default function PdfReader({
   }
 
   const onPagePointerDown = (e: React.PointerEvent) => {
-    if (readOnly || tool !== 'ink' || e.button !== 0) return
+    if (readOnly || !allowInk || tool !== 'ink' || e.button !== 0) return
     const pt = normPoint(e)
     if (!pt) return
     e.preventDefault()
@@ -463,7 +496,7 @@ export default function PdfReader({
   }
 
   const onPagePointerMove = (e: React.PointerEvent) => {
-    if (readOnly || tool !== 'ink' || !draftInkRef.current) return
+    if (readOnly || !allowInk || tool !== 'ink' || !draftInkRef.current) return
     const pt = normPoint(e)
     if (!pt) return
     const last = draftInkRef.current[draftInkRef.current.length - 1]
@@ -473,7 +506,7 @@ export default function PdfReader({
   }
 
   const onPagePointerUp = () => {
-    if (readOnly || tool !== 'ink') return
+    if (readOnly || !allowInk || tool !== 'ink') return
     const pts = draftInkRef.current
     draftInkRef.current = null
     setDraftInk([])
@@ -486,7 +519,7 @@ export default function PdfReader({
     }
     const now = new Date().toISOString()
     onUpsertAnnotation({
-      id: crypto.randomUUID(), materialId, page, paragraph,
+      id: uuid(), materialId, page, paragraph,
       kind: 'ink', color: inkColor, points: pts, createdAt: now, updatedAt: now,
     })
   }
@@ -528,11 +561,13 @@ export default function PdfReader({
                         onClick={() => { setTool('select'); draftInkRef.current = null; setDraftInk([]) }}
                         title="选中文字后可高亮或批注"
                       >文本</button>
-                      <button
-                        className={tool === 'ink' ? 'tool-btn active' : 'tool-btn'}
-                        onClick={() => { setTool('ink'); setSelectionBar(null); window.getSelection()?.removeAllRanges() }}
-                        title="在页面上手写"
-                      >画笔</button>
+                      {allowInk && (
+                        <button
+                          className={tool === 'ink' ? 'tool-btn active' : 'tool-btn'}
+                          onClick={() => { setTool('ink'); setSelectionBar(null); window.getSelection()?.removeAllRanges() }}
+                          title="在页面上手写"
+                        >画笔</button>
+                      )}
                     </div>
                     {tool === 'ink' && (
                       <div className="color-row" role="group" aria-label="画笔颜色">
@@ -546,7 +581,7 @@ export default function PdfReader({
                         ))}
                       </div>
                     )}
-                    <button className="btn small ghost" onClick={undoLast} disabled={anns.length === 0} title="删除最近一条批注">撤销</button>
+                    <button className="btn small ghost" onClick={undoLast} disabled={anns.length === 0} title="删除最近添加的一条批注">撤回上一条</button>
                   </>
                 )}
                 <button className="btn small ghost" onClick={() => setSidebarOpen(false)} title="收起侧栏">侧栏</button>
@@ -577,7 +612,7 @@ export default function PdfReader({
                   {!layout || layout.page !== page ? (
                     <p className="side-empty">正在提取段落…</p>
                   ) : layout.paragraphs.length === 0 ? (
-                    <p className="side-empty">这页是扫描件，可以用画笔画</p>
+                    <p className="side-empty">{allowInk ? '这页是扫描件，可以用画笔画' : '这页没有可提取的文字'}</p>
                   ) : (
                     <ul className="para-list">
                       {layout.paragraphs.map((p) => (
@@ -591,7 +626,10 @@ export default function PdfReader({
                             <span className="para-text">{flowText(p.text).slice(0, 110)}</span>
                           </button>
                           {!readOnly && (
-                            <button className="para-note-btn" onClick={() => addNoteForParagraph(p)} title="为这一段写批注">批注</button>
+                            <>
+                              <button className="para-note-btn para-hl-btn" onClick={() => addHighlightForParagraph(p)} title="把这一段标为重点">高亮</button>
+                              <button className="para-note-btn" onClick={() => addNoteForParagraph(p)} title="为这一段写批注">批注</button>
+                            </>
                           )}
                         </li>
                       ))}
@@ -633,7 +671,13 @@ export default function PdfReader({
                               第 {a.page} 页{a.paragraph != null ? ` · 第 ${a.paragraph + 1} 段` : ''} · {a.kind === 'ink' ? '手写' : a.kind === 'highlight' ? '高亮' : '批注'} · {colorLabel(a.color)}
                             </span>
                             <button className="link-btn" onClick={() => jumpToAnnotation(a)}>跳转</button>
-                            {!readOnly && <button className="link-btn danger" onClick={() => onDeleteAnnotation(a.id)}>删除</button>}
+                            {!readOnly && (
+                              confirmDelId === a.id ? (
+                                <button className="link-btn danger armed" onClick={() => requestDeleteAnnotation(a.id)}>确认删除</button>
+                              ) : (
+                                <button className="link-btn danger" onClick={() => requestDeleteAnnotation(a.id)}>删除</button>
+                              )
+                            )}
                           </div>
                           {a.quote && <blockquote className="ann-quote">“{a.quote.slice(0, 90)}{a.quote.length > 90 ? '…' : ''}”</blockquote>}
                           {a.kind !== 'ink' && (
@@ -684,7 +728,7 @@ export default function PdfReader({
                   {pageAnns.map((a) => {
                     if (a.kind === 'ink') return null
                     let rects = a.rects ?? []
-                    if (!rects.length && a.kind === 'note' && a.paragraph != null && layout?.page === page) {
+                    if (!rects.length && a.paragraph != null && layout?.page === page) {
                       const p = layout.paragraphs.find((x) => x.index === a.paragraph)
                       if (p) rects = [p.rect]
                     }

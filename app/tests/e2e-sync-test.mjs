@@ -57,6 +57,11 @@ try {
   await sleep(600)
   log('设置标题:', await A.evaluate(setInput('.title-input', '机器学习课程报告')))
   await sleep(1000)
+  // 课程与截止日期也属于任务字段，应随任务一起同步到另一台设备
+  log('设置课程:', await A.evaluate(setInput('.course-input', '机器学习')))
+  await sleep(600)
+  log('设置截止:', await A.evaluate(setInput('.due-input', '2027-01-10')))
+  await sleep(1000)
 
   // A 导入 PDF
   const fiA = await A.$('input[type=file][accept*="pdf"]')
@@ -102,8 +107,11 @@ try {
 
   const bTitles = await B.evaluate(() => [...document.querySelectorAll('.task-title')].map((e) => e.textContent))
   const bMat = await B.evaluate(() => document.querySelector('.material-page')?.textContent ?? '(无)')
+  const bCourse = await B.evaluate(() => document.querySelector('.course-input')?.value ?? '')
+  const bDue = await B.evaluate(() => document.querySelector('.due-input')?.value ?? '')
   log('B 端任务:', JSON.stringify(bTitles))
   log('B 端材料页码:', bMat)
+  log('B 端课程/截止:', JSON.stringify({ course: bCourse, due: bDue }))
 
   await B.evaluate(() => document.querySelector('.material-open')?.click())
   await B.waitForSelector('.reader-overlay', { timeout: 15000 })
@@ -123,8 +131,9 @@ try {
   await B.screenshot({ path: path.join(OUT_DIR, 'e2e-deviceB.png') })
 
   const ok = bTitles.includes('机器学习课程报告') && bMat.includes('4') && String(bReader).includes('4') && bCanvas.found && bCanvas.nonWhite > 0
+    && bCourse === '机器学习' && bDue === '2027-01-10'
   log(ok
-    ? '✅ 闭环成立：A 读到的第 4 页已同步到 B，B 点开直接落在第 4 页'
+    ? '✅ 闭环成立：A 读到的第 4 页与课程/截止日期已同步到 B，B 点开直接落在第 4 页'
     : '❌ 闭环未达成')
   if (!ok) process.exitCode = 1
 } finally {

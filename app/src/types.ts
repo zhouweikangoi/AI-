@@ -1,3 +1,5 @@
+import { uuid } from './platform'
+
 export type DeviceKind = 'phone' | 'tablet' | 'desktop'
 export type MaterialKind = 'pdf' | 'image' | 'audio' | 'note'
 
@@ -126,10 +128,16 @@ export interface Progress {
 export interface Task {
   id: string
   title: string
+  /** 所属课程：侧栏按它分组，同一门课的任务收在一起 */
+  course?: string
+  /** 截止日期（YYYY-MM-DD）：过期任务在侧栏标红 */
+  dueAt?: string
   description: string
   materials: Material[]
   questions: Question[]
   nextSteps: string[]
+  /** 已完成的下一步（存原文字，跨设备合并时随 nextSteps 一起同步） */
+  nextStepsDone?: string[]
   /** 阅读/听力过程中的批注（PDF 高亮、笔记、手写） */
   annotations: Annotation[]
   progress: Progress
@@ -182,12 +190,13 @@ export function emptyProgress(device: DeviceKind = 'desktop'): Progress {
 export function newTask(partial: Partial<Task> = {}): Task {
   const now = new Date().toISOString()
   return {
-    id: crypto.randomUUID(),
+    id: uuid(),
     title: partial.title ?? '未命名任务',
     description: partial.description ?? '',
     materials: partial.materials ?? [],
     questions: partial.questions ?? [],
     nextSteps: partial.nextSteps ?? [],
+    nextStepsDone: partial.nextStepsDone ?? [],
     annotations: partial.annotations ?? [],
     progress: partial.progress ?? emptyProgress(),
     createdAt: now,
@@ -197,6 +206,34 @@ export function newTask(partial: Partial<Task> = {}): Task {
 
 export function emptyCitation(): Citation {
   return { authors: '', title: '', year: '', source: '', doi: '', url: '' }
+}
+
+export interface DueInfo {
+  /** 详情页用的完整说明 */
+  text: string
+  /** 侧栏用的短标签 */
+  short: string
+  tone: 'over' | 'today' | 'soon' | 'later'
+}
+
+/** 截止日期的紧迫度：按本地自然日算，过期/今天/三天内/更远 */
+export function dueInfo(dueAt?: string): DueInfo | null {
+  const raw = (dueAt ?? '').trim()
+  if (!raw) return null
+  const d = new Date(`${raw}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return null
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const days = Math.round((d.getTime() - today.getTime()) / 86_400_000)
+  if (days < 0) return { text: `已过期 ${-days} 天`, short: '已过期', tone: 'over' }
+  if (days === 0) return { text: '今天截止', short: '今天', tone: 'today' }
+  if (days === 1) return { text: '明天截止', short: '明天', tone: 'soon' }
+  if (days <= 3) return { text: `${days} 天后截止`, short: `${days} 天`, tone: 'soon' }
+  return {
+    text: `${d.getMonth() + 1} 月 ${d.getDate()} 日截止`,
+    short: `${d.getMonth() + 1}/${d.getDate()}`,
+    tone: 'later',
+  }
 }
 
 /** 未删除的批注（兼容旧数据中缺失 annotations 字段的情况） */

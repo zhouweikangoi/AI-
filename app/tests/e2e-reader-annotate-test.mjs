@@ -118,7 +118,7 @@ try {
   if (!readerPageAfterPara.includes('第 5 段') || focusCount < 1) throw new Error('段落锚点未生效')
 
   // 3. 段落笔记（点段落旁「批注」自动切到批注页并聚焦输入框）
-  await A.evaluate(() => document.querySelectorAll('.para-item .para-note-btn')[4]?.click())
+  await A.evaluate(() => document.querySelectorAll('.para-item .para-note-btn:not(.para-hl-btn)')[4]?.click())
   await sleep(500)
   log('段落笔记自动聚焦:', await A.evaluate(() => document.activeElement?.className ?? ''))
   await A.keyboard.type('这一段是评估方法的核心前提，先记下来', { delay: 8 })

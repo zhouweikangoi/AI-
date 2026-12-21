@@ -6,46 +6,58 @@ export interface DeviceCapabilities {
   importPdf: boolean
   importAudio: boolean
   record: boolean
-  /** 允许在 PDF 里高亮、写段落笔记、手写、删除批注 */
+  /** 允许在 PDF 里划词高亮、写段落笔记 */
   annotatePdf: boolean
-  /** 允许编辑/复制/导出参考文献与移除材料 */
+  /** 允许手写笔迹：小屏手指画字不可用，只给有触控笔的平板与电脑 */
+  ink: boolean
+  /** 允许编辑参考文献、复制 GB/T 7714 */
   manageCitations: boolean
+  /** 允许把参考文献导出成文件 */
+  exportBib: boolean
   useAi: boolean
   deleteTask: boolean
 }
 
 /**
- * F10 的唯一能力来源：真实界面按这里裁剪，三端对照表也由它生成。
- * 不是按宽度简单缩排，而是同一份任务在不同端上只出现各自适合的操作。
+ * 三端能力的唯一来源：真实界面按这里裁剪，三端对照表也由它生成。
+ * 只保留真实的硬件/交互差异——手机同样能导入材料、标重点、记笔记、问 AI；
+ * 手机不做手写（手指写不清）、不做引用整理与删除任务（误触代价高）；
+ * 平板多一支笔和引用整理；电脑再做导出与删除这类整理动作。
  */
 export const DEVICE_CAPABILITIES: Record<DeviceKind, DeviceCapabilities> = {
   phone: {
-    tagline: '随手记',
-    importPdf: false,
-    importAudio: false,
-    record: true,
-    annotatePdf: false,
-    manageCitations: false,
-    useAi: false,
-    deleteTask: false,
-  },
-  tablet: {
-    tagline: '读与批注',
-    importPdf: false,
-    importAudio: false,
-    record: false,
-    annotatePdf: true,
-    manageCitations: false,
-    useAi: false,
-    deleteTask: false,
-  },
-  desktop: {
-    tagline: '完整整理',
+    tagline: '随手读、随手标',
     importPdf: true,
     importAudio: true,
     record: true,
     annotatePdf: true,
+    ink: false,
+    manageCitations: false,
+    exportBib: false,
+    useAi: true,
+    deleteTask: false,
+  },
+  tablet: {
+    tagline: '读、批注、整引用',
+    importPdf: true,
+    importAudio: true,
+    record: true,
+    annotatePdf: true,
+    ink: true,
     manageCitations: true,
+    exportBib: false,
+    useAi: true,
+    deleteTask: false,
+  },
+  desktop: {
+    tagline: '完整整理与交付',
+    importPdf: true,
+    importAudio: true,
+    record: true,
+    annotatePdf: true,
+    ink: true,
+    manageCitations: true,
+    exportBib: true,
     useAi: true,
     deleteTask: true,
   },
@@ -60,11 +72,13 @@ export interface CapabilityRow {
 
 export const CAPABILITY_ROWS: CapabilityRow[] = [
   { label: '继续、记进度备注', phone: '完整', tablet: '完整', desktop: '完整' },
-  { label: '课堂录音', phone: '可', tablet: '—', desktop: '可' },
-  { label: '读 PDF', phone: '只读', tablet: '可批注', desktop: '可批注' },
-  { label: '导入 PDF / 音频', phone: '—', tablet: '—', desktop: '可' },
-  { label: '引用管理与导出', phone: '—', tablet: '—', desktop: '可' },
-  { label: 'AI 下一步与问材料', phone: '—', tablet: '—', desktop: '可' },
+  { label: '导入 PDF / 音频', phone: '可', tablet: '可', desktop: '可' },
+  { label: '课堂录音', phone: '可', tablet: '可', desktop: '可' },
+  { label: '读 PDF、高亮与段落笔记', phone: '可', tablet: '可', desktop: '可' },
+  { label: 'AI 下一步与问材料', phone: '可', tablet: '可', desktop: '可' },
+  { label: '手写批注', phone: '—', tablet: '可', desktop: '可' },
+  { label: '引用编辑、复制 GB/T 7714', phone: '—', tablet: '可', desktop: '可' },
+  { label: '导出 .bib', phone: '—', tablet: '—', desktop: '可' },
   { label: '删除任务', phone: '—', tablet: '—', desktop: '可' },
 ]
 

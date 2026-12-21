@@ -8,7 +8,7 @@ interface Props {
 }
 
 const PRESETS: { name: string; patch: Partial<AiSettings> }[] = [
-  { name: 'DeepSeek（对话）', patch: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' } },
+  { name: 'DeepSeek（对话）', patch: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', asrBaseUrl: '', asrModel: '' } },
   { name: 'OpenAI', patch: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', asrBaseUrl: '', asrModel: 'whisper-1' } },
   { name: '硅基流动', patch: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct', asrBaseUrl: '', asrModel: '' } },
 ]
@@ -98,6 +98,11 @@ export default function AiSettingsModal({ settings, onSave, onClose }: Props) {
               <input value={s.asrBaseUrl} onChange={(e) => patch({ asrBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
             </label>
           </div>
+
+          <p className="empty small">
+            转写要单独填模型（如 whisper-1）：对话模型不提供语音转写接口。
+            不填也能用「加一句」手动补转写。
+          </p>
 
           {testMsg && <div className={testMsg.ok ? 'ai-test ok' : 'ai-test err'}>{testMsg.text}</div>}
         </div>

@@ -21,8 +21,9 @@ export interface MergeResult {
 }
 
 const FIELD_LABEL: Record<string, string> = {
-  title: '任务名', description: '描述',
-  materials: '材料', questions: '疑问', nextSteps: '下一步', progress: '进度快照',
+  title: '任务名', course: '课程', dueAt: '截止日期', description: '描述',
+  materials: '材料', questions: '疑问', nextSteps: '下一步',
+  nextStepsDone: '下一步完成情况', progress: '进度快照',
 }
 
 function changed(a: unknown, b: unknown): boolean {
@@ -272,8 +273,8 @@ export function mergeTasks(
     toBase.materials = mergedMaterials
 
     const fields: (keyof Task)[] = [
-      'title', 'description',
-      'questions', 'nextSteps',
+      'title', 'course', 'dueAt', 'description',
+      'questions', 'nextSteps', 'nextStepsDone',
     ]
     for (const f of fields) {
       const lv = l[f]
