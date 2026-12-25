@@ -68,6 +68,8 @@ const inspectWork = (page) => page.evaluate(() => {
     hasRecord: buttons.includes('录音'),
     hasCitationEdit: buttons.includes('引用'),
     hasExportBib: buttons.some((b) => b.includes('导出 .bib')),
+    hasExportRis: buttons.some((b) => b.includes('导出 RIS')),
+    hasCalendar: buttons.some((b) => b.includes('加入日历')),
     hasReferenceSection: labels.some((l) => l.startsWith('参考文献')),
     hasAnnotationSection: labels.some((l) => l.startsWith('批注')),
     hasMaterialRemove: !!document.querySelector('.material-actions .icon-btn'),
@@ -145,8 +147,9 @@ try {
   }
   log('真实电脑界面数据:', JSON.stringify(real))
   expect(desktopReal.dataDevice === 'desktop', '1600px 视口应自动识别为电脑端')
-  expect(desktopReal.hasAi && desktopReal.hasPdfImport && desktopReal.hasDelete && desktopReal.hasCitationEdit && desktopReal.hasExportBib,
-    '电脑端应具备 AI、导入、引用导出与删除等完整能力')
+  expect(desktopReal.hasAi && desktopReal.hasPdfImport && desktopReal.hasDelete && desktopReal.hasCitationEdit
+    && desktopReal.hasExportBib && desktopReal.hasExportRis, '电脑端应具备 AI、导入、引用导出（.bib/.ris）与删除等完整能力')
+  expect(desktopReal.hasCalendar, '电脑端应能导出截止日历 .ics')
   expect(real.course === '机器学习' && real.dueAt === dueDate, '课程与截止日期没有保存到任务上')
   expect(desktopReal.groupHeads.some((h) => h.includes('机器学习')), '侧栏没有按课程分组')
   expect(desktopReal.taskDues.length > 0, '任务行没有显示截止日期标签')
@@ -187,9 +190,10 @@ try {
   expect(matrixByLabel['读 PDF、高亮与段落笔记']?.join(',') === '可,可,可', '能力矩阵的 PDF 批注行不正确')
   expect(matrixByLabel['AI 下一步与问材料']?.join(',') === '可,可,可', '能力矩阵的 AI 行不正确')
   expect(matrixByLabel['课堂录音']?.join(',') === '可,可,可', '能力矩阵的录音行不正确')
+  expect(matrixByLabel['截止日期加入日历（.ics）']?.join(',') === '可,可,可', '能力矩阵的日历导出行不正确')
   expect(matrixByLabel['手写批注']?.join(',') === '—,可,可', '能力矩阵的手写行不正确')
   expect(matrixByLabel['引用编辑、复制 GB/T 7714']?.join(',') === '—,可,可', '能力矩阵的引用编辑行不正确')
-  expect(matrixByLabel['导出 .bib']?.join(',') === '—,—,可', '能力矩阵的导出 .bib 行不正确')
+  expect(matrixByLabel['导出 .bib / .ris']?.join(',') === '—,—,可', '能力矩阵的参考文献导出行不正确')
   expect(matrixByLabel['删除任务']?.join(',') === '—,—,可', '能力矩阵的删除任务行不正确')
 
   // ---------- 手机：能导入、能批注、能问 AI；不做手写/引用整理/删除 ----------
@@ -204,8 +208,9 @@ try {
   expect(state.hasRecord && state.hasMaterialOpen && state.hasPdfImport && state.hasAudioImport && state.hasAi,
     '手机应保留导入、录音、AI 与继续阅读')
   expect(state.hasAnnotationSection && state.hasMaterialRemove, '手机应能查看批注并移除材料')
-  expect(!state.hasDelete && !state.hasCitationEdit && !state.hasExportBib && !state.hasReferenceSection,
+  expect(!state.hasDelete && !state.hasCitationEdit && !state.hasExportBib && !state.hasExportRis && !state.hasReferenceSection,
     '手机端仍露出桌面专属整理操作')
+  expect(state.hasCalendar, '手机端也应能把截止日期导出到系统日历')
   expect(state.course === real.course && state.dueAt === real.dueAt, '手机没有读到同一份任务的课程与截止日期')
   expect(state.groupHeads.some((h) => h.includes('机器学习')), '手机侧栏没有课程分组信息')
   let reader = await openAndInspectReader(page)
@@ -231,7 +236,8 @@ try {
   expect(state.hasAnnotationSection && state.hasMaterialOpen && state.hasAi && state.hasPdfImport && state.hasRecord
     && state.hasCitationEdit && state.hasReferenceSection && state.hasMaterialRemove,
   '平板应可读、批注、导入、录音并整理引用')
-  expect(!state.hasDelete && !state.hasExportBib, '平板端仍露出电脑专属的导出/删除能力')
+  expect(!state.hasDelete && !state.hasExportBib && !state.hasExportRis, '平板端仍露出电脑专属的导出/删除能力')
+  expect(state.hasCalendar, '平板端也应能导出截止日历')
   reader = await openAndInspectReader(page)
   log('平板 PDF 阅读器:', JSON.stringify(reader))
   expect(reader.readOnly === '' && reader.toolButtons === 2 && reader.inkButton && reader.paragraphNoteButtons > 0,
@@ -248,7 +254,7 @@ try {
   log('电脑真实界面:', JSON.stringify(state))
   expect(state.dataDevice === 'desktop' && state.deviceClass === 'device-desktop', '未回到电脑真实界面')
   expect(state.hasAi && state.hasPdfImport && state.hasAudioImport && state.hasDelete && state.hasCitationEdit
-    && state.hasExportBib && state.hasReferenceSection && state.hasAnnotationSection && state.hasRecord,
+    && state.hasExportBib && state.hasExportRis && state.hasCalendar && state.hasReferenceSection && state.hasAnnotationSection && state.hasRecord,
   '电脑端没有恢复全部能力')
   expect(state.note === '手机补的一句：周五前问老师', '电脑没有读到手机端刚改的同一份任务')
   expect(state.course === '机器学习' && state.dueAt === dueDate, '电脑没有读到同一份任务的课程与截止日期')

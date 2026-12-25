@@ -12,7 +12,7 @@ export interface DeviceCapabilities {
   ink: boolean
   /** 允许编辑参考文献、复制 GB/T 7714 */
   manageCitations: boolean
-  /** 允许把参考文献导出成文件 */
+  /** 允许把参考文献导出成文件（.bib / .ris） */
   exportBib: boolean
   useAi: boolean
   deleteTask: boolean
@@ -72,13 +72,14 @@ export interface CapabilityRow {
 
 export const CAPABILITY_ROWS: CapabilityRow[] = [
   { label: '继续、记进度备注', phone: '完整', tablet: '完整', desktop: '完整' },
+  { label: '截止日期加入日历（.ics）', phone: '可', tablet: '可', desktop: '可' },
   { label: '导入 PDF / 音频', phone: '可', tablet: '可', desktop: '可' },
   { label: '课堂录音', phone: '可', tablet: '可', desktop: '可' },
   { label: '读 PDF、高亮与段落笔记', phone: '可', tablet: '可', desktop: '可' },
   { label: 'AI 下一步与问材料', phone: '可', tablet: '可', desktop: '可' },
   { label: '手写批注', phone: '—', tablet: '可', desktop: '可' },
   { label: '引用编辑、复制 GB/T 7714', phone: '—', tablet: '可', desktop: '可' },
-  { label: '导出 .bib', phone: '—', tablet: '—', desktop: '可' },
+  { label: '导出 .bib / .ris', phone: '—', tablet: '—', desktop: '可' },
   { label: '删除任务', phone: '—', tablet: '—', desktop: '可' },
 ]
 

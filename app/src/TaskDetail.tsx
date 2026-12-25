@@ -16,6 +16,7 @@ import CitationEditor from './CitationEditor'
 import AiSettingsModal from './AiSettingsModal'
 import ContinuationCard from './ContinuationCard'
 import { collectCitations, citationFilled } from './citations'
+import { buildIcs } from './calendar'
 import { loadAiSettings, saveAiSettings, type AiSettings, type SourceRef } from './ai'
 import { copyText, uuid } from './platform'
 
@@ -549,17 +550,38 @@ export default function TaskDetail({
       r === 'ok' ? `已复制 ${cite.entries.length} 条引用` : '浏览器不让写剪贴板，请手动选中复制')
   }
 
-  const exportBib = () => {
-    const blob = new Blob([cite.bib], { type: 'text/plain;charset=utf-8' })
+  const saveText = (name: string, text: string, type: string) => {
+    const blob = new Blob([text], { type })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${draftRef.current.title || '任务'}-参考文献.bib`
+    a.download = name
     document.body.appendChild(a)
     a.click()
     a.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+  }
+
+  const exportBib = () => {
+    saveText(`${draftRef.current.title || '任务'}-参考文献.bib`, cite.bib, 'text/plain;charset=utf-8')
     notify('ok', '已导出 .bib')
+  }
+
+  const exportRis = () => {
+    saveText(`${draftRef.current.title || '任务'}-参考文献.ris`, cite.ris, 'application/x-research-info-systems;charset=utf-8')
+    notify('ok', '已导出 .ris')
+  }
+
+  /** 截止日期 → 系统日历 / Outlook / 飞书日历都能导入的 .ics */
+  const exportIcs = () => {
+    const t = draftRef.current
+    const ics = buildIcs([{ id: t.id, title: t.title, course: t.course, dueAt: t.dueAt ?? '', note: t.progress.note }])
+    if (!ics) {
+      notify('err', '先填截止日期，再导出日历')
+      return
+    }
+    saveText(`${t.title || '任务'}-截止.ics`, ics, 'text/calendar;charset=utf-8')
+    notify('ok', '已导出 .ics，可导入系统日历')
   }
 
   const anchor = draft.progress.anchor
@@ -621,6 +643,15 @@ export default function TaskDetail({
               />
             </label>
             {due && <span className={`due-chip ${due.tone}`}>{due.text}</span>}
+            {due && (
+              <button
+                className="btn small ghost"
+                onClick={exportIcs}
+                title="下载 .ics，可导入系统日历 / Outlook / 飞书日历"
+              >
+                加入日历
+              </button>
+            )}
           </div>
           <datalist id={COURSE_LIST_ID}>
             {courseOptions.map((c) => <option key={c} value={c} />)}
@@ -842,6 +873,7 @@ export default function TaskDetail({
               <>
                 <button className="btn small" onClick={() => void copyGbt()}>复制 GB/T 7714</button>
                 {caps.exportBib && <button className="btn small" onClick={exportBib}>导出 .bib</button>}
+                {caps.exportBib && <button className="btn small" onClick={exportRis}>导出 RIS</button>}
               </>
             )}
           </div>

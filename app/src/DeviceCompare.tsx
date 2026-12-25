@@ -194,7 +194,7 @@ function DesktopView({ task }: { task: Task }) {
           </div>
           <div className="mini-feature-list">
             <span>AI 下一步 / 问材料</span>
-            <span>引用编辑与导出 .bib</span>
+            <span>引用编辑与导出 .bib / .ris</span>
             <span>导入 / 录音 / 删除任务</span>
           </div>
         </div>

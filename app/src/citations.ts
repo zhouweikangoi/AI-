@@ -82,6 +82,24 @@ export function formatBibtex(c: Citation, key: string): string {
   return lines.join('\n')
 }
 
+const RIS_TYPE: Record<string, string> = { J: 'JOUR', M: 'BOOK', C: 'CPAPER', D: 'THES' }
+
+/** RIS：Zotero / EndNote / NoteExpress 都能直接导入 */
+export function formatRis(c: Citation): string {
+  const type = docType(c)
+  const lines: string[] = [`TY  - ${RIS_TYPE[type] ?? 'GEN'}`]
+  for (const author of splitAuthors(c.authors)) lines.push(`AU  - ${author}`)
+  if (c.title?.trim()) lines.push(`TI  - ${c.title.trim()}`)
+  const source = c.source?.trim()
+  if (source) lines.push(`${type === 'J' ? 'JO' : type === 'C' ? 'T2' : 'PB'}  - ${source}`)
+  const year = (c.year || '').replace(/\D/g, '').slice(0, 4)
+  if (year) lines.push(`PY  - ${year}`)
+  if (c.doi?.trim()) lines.push(`DO  - ${c.doi.trim()}`)
+  else if (c.url?.trim()) lines.push(`UR  - ${c.url.trim()}`)
+  lines.push('ER  - ')
+  return lines.join('\r\n')
+}
+
 export function citationFilled(c?: Citation): boolean {
   if (!c) return false
   return !!(c.title?.trim() || c.authors?.trim() || c.year?.trim() || c.source?.trim() || c.doi?.trim() || c.url?.trim())
@@ -92,19 +110,26 @@ export interface CitationEntry {
   key: string
   gbt: string
   bib: string
+  ris: string
 }
 
-/** 汇总任务中所有已填引用信息的材料，生成可直接粘贴的参考文献列表与 .bib 文件内容 */
-export function collectCitations(task: Pick<Task, 'materials'>): { entries: CitationEntry[]; gbt: string; bib: string } {
+/** 汇总任务中所有已填引用信息的材料，生成可直接粘贴的参考文献列表与 .bib / .ris 文件内容 */
+export function collectCitations(task: Pick<Task, 'materials'>): {
+  entries: CitationEntry[]
+  gbt: string
+  bib: string
+  ris: string
+} {
   const used = new Set<string>()
   const entries: CitationEntry[] = []
   for (const m of task.materials ?? []) {
     if (!citationFilled(m.citation)) continue
     const c = m.citation as Citation
     const key = citationKey({ ...c, title: c.title || m.name }, used)
-    entries.push({ material: m, key, gbt: formatGB7714(c), bib: formatBibtex(c, key) })
+    entries.push({ material: m, key, gbt: formatGB7714(c), bib: formatBibtex(c, key), ris: formatRis(c) })
   }
   const gbt = entries.map((e, i) => `[${i + 1}] ${e.gbt}`).join('\n')
   const bib = entries.map((e) => e.bib).join('\n\n')
-  return { entries, gbt, bib }
+  const ris = entries.map((e) => e.ris).join('\r\n')
+  return { entries, gbt, bib, ris }
 }
