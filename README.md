@@ -31,6 +31,7 @@
 - [x] 演示截图（12 张，2 倍分辨率；含手机/平板真实界面与真模型 AI 问答）
 - [x] 测试基线：依赖锁定、跨机器路径、统一失败退出码、隔离端口与临时数据
 - [x] 演示视频（4 分 08.87 秒，1080p，中文合成旁白 + 逐句字幕）与最终提交包
+- [x] Flutter 客户端（`product/`）：Windows / Android 本地优先版本，Material 3 主题、自绘图标与动效体系（≤300ms，支持减少动态效果）
 
 ## 目录
 
@@ -44,6 +45,7 @@
 | `06-提交与匿名检查清单.md` | 齐套、干净环境复验、匿名与仍需在官方系统内完成的事项 |
 | `README.md` / `RUN.md` | 项目总览 / 运行与测试说明 |
 | `app/` | 前端源码（`src/`）与端到端测试（`tests/`） |
+| `product/` | Flutter 客户端（Windows / Android）：本地优先的任务、材料阅读、批注、音频与录音；说明见 `product/README.md` |
 | `server/` | 零第三方依赖的同步与 AI 代理服务端（`server.mjs`） |
 | `samples/` | 演示与测试用样例：4 页课程讲义 PDF、14 秒课堂录音 WAV |
 | `screenshots/` | 演示截图与说明 |
@@ -91,6 +93,17 @@ node server.mjs
 
 可选环境变量：`CHROME_PATH`、`E2E_FILTER`、`E2E_REAL_AI=1`（另需 `E2E_AI_BASE_URL` / `E2E_AI_API_KEY` / `E2E_AI_MODEL`）。
 详细用法见 `RUN.md`。
+
+Flutter 客户端（`product/`）：
+
+```bash
+cd product
+flutter pub get
+flutter run -d windows          # 或 -d android
+flutter analyze && flutter test --concurrency=1
+```
+
+构建 Windows release / Android APK 与数据位置见 `product/README.md`。
 
 ## 已知限制（如实标注）
 
