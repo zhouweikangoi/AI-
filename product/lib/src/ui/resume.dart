@@ -141,6 +141,8 @@ String _lastLine(String text) {
 
 String _short(String text, [int max = 22]) {
   final flat = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-  if (flat.length <= max) return flat;
-  return '${flat.substring(0, max)}…';
+  final runes = flat.runes.toList(growable: false);
+  if (runes.length <= max) return flat;
+  // 按码点截断，别把表情的代理对切成半个字符。
+  return '${String.fromCharCodes(runes.take(max))}…';
 }

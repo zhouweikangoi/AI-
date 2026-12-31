@@ -28,10 +28,10 @@ token*.txt
 *.pth
 *.onnx
 *.safetensors
-data/
-datasets/
-models/
-weights/
+/data/
+/datasets/
+/models/
+/weights/
 
 # 日志与缓存
 *.log
@@ -67,6 +67,8 @@ server/data/
 
 # 例外：演示截图需要入库（计划书与答辩材料要引用）
 !screenshots/*.png
+# 例外：Android 启动图标是构建必需资源
+!product/android/app/src/main/res/mipmap-*/ic_launcher.png
 
 # 最终提交产物（视频/PDF/压缩包等大文件，由 app/tools/demo 脚本重新生成）
 deliverables/

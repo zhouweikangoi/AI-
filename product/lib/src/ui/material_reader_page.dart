@@ -693,6 +693,8 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
       );
     });
     if (!mounted) return;
+    // _write 只更新字段不触发重建，这里要主动刷新，否则页面上还是旧听写稿。
+    setState(() {});
     _updateActiveSegment(_position.value);
     _showSnack(segments.isEmpty ? '听写稿已清空' : '听写稿已保存 ${segments.length} 句');
   }

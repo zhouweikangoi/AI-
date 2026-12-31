@@ -134,9 +134,7 @@ void main() {
       expect(next.canContinue, isFalse);
       expect(next.kind, ResumeKind.nextStep);
 
-      final done = resumePointOf(
-        _task(nextStepsDone: const ['复习第 4 页']),
-      )!;
+      final done = resumePointOf(_task(nextStepsDone: const ['复习第 4 页']))!;
       expect(done.text, '已完成');
       expect(done.kind, ResumeKind.done);
     });
@@ -156,11 +154,7 @@ void main() {
       final point = resumePointOf(
         _task(
           materials: const [
-            StudyMaterial(
-              id: 'm1',
-              kind: MaterialKind.image,
-              name: '课件.png',
-            ),
+            StudyMaterial(id: 'm1', kind: MaterialKind.image, name: '课件.png'),
           ],
           anchor: const Anchor(materialId: 'm1', page: 1),
         ),
@@ -168,6 +162,129 @@ void main() {
       expect(point.text, '看过《课件.png》');
       expect(point.page, isNull);
       expect(point.kind, ResumeKind.viewing);
+    });
+
+    test('录音没有听写稿时，用最近一条批注当上下文', () {
+      final point = resumePointOf(
+        _task(
+          materials: const [
+            StudyMaterial(
+              id: 'm1',
+              kind: MaterialKind.audio,
+              name: '第三讲',
+              timestamp: 40,
+            ),
+          ],
+          anchor: const Anchor(materialId: 'm1', timestamp: 40),
+          annotations: [
+            _note(id: 'a1', materialId: 'm1', page: 1, text: '这里没听清'),
+            _note(id: 'a2', materialId: 'm1', page: 1, text: '   ', minutes: 5),
+          ],
+        ),
+      )!;
+      expect(point.text, '听到《第三讲》00:40');
+      expect(point.detail, '刚记：这里没听清');
+      expect(point.kind, ResumeKind.listening);
+    });
+
+    test('锚点在纯笔记上时，空正文不编详情，有正文取最后一句', () {
+      final empty = resumePointOf(
+        _task(
+          materials: const [
+            StudyMaterial(id: 'n1', kind: MaterialKind.note, name: '空白笔记'),
+          ],
+          anchor: const Anchor(materialId: 'n1'),
+        ),
+      )!;
+      expect(empty.text, '笔记《空白笔记》');
+      expect(empty.detail, isNull);
+      expect(empty.kind, ResumeKind.note);
+
+      final filled = resumePointOf(
+        _task(
+          materials: const [
+            StudyMaterial(
+              id: 'n1',
+              kind: MaterialKind.note,
+              name: '课堂笔记',
+              note: '第一行\n第二行\n\n',
+            ),
+          ],
+          anchor: const Anchor(materialId: 'n1'),
+        ),
+      )!;
+      expect(filled.detail, '写到：第二行');
+    });
+
+    test('PDF 锚点没写页码时退回材料自己的页码', () {
+      final point = resumePointOf(
+        _task(
+          materials: const [
+            StudyMaterial(
+              id: 'm1',
+              kind: MaterialKind.pdf,
+              name: '讲义.pdf',
+              page: 9,
+              pageCount: 20,
+            ),
+          ],
+          anchor: const Anchor(materialId: 'm1'),
+        ),
+      )!;
+      expect(point.text, '读到《讲义.pdf》第 9 页');
+      expect(point.page, 9);
+    });
+
+    test('过长的笔记摘要按字符截断并加省略号，不截坏表情', () {
+      final long = '一二三四五六七八九十一二三四五六七八九十一二三四五';
+      final point = resumePointOf(
+        _task(
+          materials: [
+            StudyMaterial(
+              id: 'n1',
+              kind: MaterialKind.note,
+              name: '长笔记',
+              note: long,
+            ),
+          ],
+        ),
+      )!;
+      expect(point.detail, '写到：${long.substring(0, 22)}…');
+
+      final emoji = '${'a' * 21}😀尾巴';
+      final emojiPoint = resumePointOf(
+        _task(
+          materials: [
+            StudyMaterial(
+              id: 'n1',
+              kind: MaterialKind.note,
+              name: '表情',
+              note: emoji,
+            ),
+          ],
+        ),
+      )!;
+      final detail = emojiPoint.detail!;
+      expect(detail.contains('\uFFFD'), isFalse, reason: '不能把代理对切成半个字符');
+      expect(detail.endsWith('…'), isTrue);
+      expect(detail.runes.length, lessThanOrEqualTo(22 + 1 + 3));
+    });
+
+    test('笔记正文全为空白时不算有效笔记，继续往后找', () {
+      final point = resumePointOf(
+        _task(
+          materials: const [
+            StudyMaterial(
+              id: 'n1',
+              kind: MaterialKind.note,
+              name: '空白',
+              note: '  \n ',
+            ),
+          ],
+          nextSteps: const ['复习第 4 页'],
+        ),
+      )!;
+      expect(point.text, '下一步：复习第 4 页');
     });
   });
 }

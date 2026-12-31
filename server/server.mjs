@@ -211,12 +211,18 @@ const MIME = {
 function serveStatic(res, pathname) {
   let rel = decodeURIComponent(pathname)
   if (rel === '/' || rel === '') rel = '/index.html'
-  let file = path.join(DIST, rel)
-  if (!file.startsWith(DIST)) return json(res, 403, { error: 'forbidden' })
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) file = path.join(DIST, 'index.html')
-  fs.readFile(file, (err, buf) => {
+  const file = path.resolve(DIST, '.' + rel)
+  // 用相对路径判断是否越出 DIST，避免 dist-evil 这类同前缀目录绕过 startsWith。
+  const relative = path.relative(DIST, file)
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    return json(res, 403, { error: 'forbidden' })
+  }
+  const target = fs.existsSync(file) && fs.statSync(file).isFile()
+    ? file
+    : path.join(DIST, 'index.html')
+  fs.readFile(target, (err, buf) => {
     if (err) { res.writeHead(404); res.end('not found'); return }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' })
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(target)] || 'application/octet-stream' })
     res.end(buf)
   })
 }

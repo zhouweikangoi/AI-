@@ -165,8 +165,16 @@ class _FailingMaterialStore extends MaterialStore {
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
-  }) async =>
-      throw const MaterialImportException('找不到这个文件');
+  }) async => throw const MaterialImportException('找不到这个文件');
+}
+
+/// 抛出非预期异常的材料仓库，验证通用失败提示。
+class _BrokenMaterialStore extends MaterialStore {
+  @override
+  Future<ImportedMaterialFile> import(
+    File source, {
+    required MaterialKind kind,
+  }) async => throw StateError('unexpected');
 }
 
 /// 1×1 的透明 PNG，用来构造一个真的能解码的图片材料。
@@ -179,12 +187,11 @@ class _FakeMaterialStore extends MaterialStore {
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
-  }) async =>
-      ImportedMaterialFile(
-        relativePath: 'materials/fake.pdf',
-        fingerprint: 'fake-fingerprint',
-        pageCount: kind == MaterialKind.pdf ? 30 : null,
-      );
+  }) async => ImportedMaterialFile(
+    relativePath: 'materials/fake.pdf',
+    fingerprint: 'fake-fingerprint',
+    pageCount: kind == MaterialKind.pdf ? 30 : null,
+  );
 }
 
 /// 导入卡在网关上的仓库，用来验证导入期间按钮不可重复点。
@@ -227,9 +234,11 @@ class _FakeAudioPlayer implements MaterialAudioPlayer {
   Duration lastSeek = Duration.zero;
   bool isPlaying = false;
   bool disposed = false;
+  bool failLoad = false;
 
   void emitPosition(Duration position) => _positions.add(position);
   void emitDuration(Duration duration) => _durations.add(duration);
+  void emitComplete() => _complete.add(null);
 
   @override
   Stream<Duration> get positionStream => _positions.stream;
@@ -245,6 +254,7 @@ class _FakeAudioPlayer implements MaterialAudioPlayer {
 
   @override
   Future<void> load(String path, {Duration startAt = Duration.zero}) async {
+    if (failLoad) throw StateError('音频打不开');
     loaded.add(path);
     this.startAt = startAt;
   }
@@ -275,12 +285,14 @@ class _FakeAudioPlayer implements MaterialAudioPlayer {
 
 /// 假的录音器：不碰麦克风，也不写文件。
 class _FakeRecorder implements MaterialRecorder {
-  _FakeRecorder({this.permitted = true});
+  _FakeRecorder({this.permitted = true, this.writeOnStart});
 
   final bool permitted;
+  final List<int>? writeOnStart;
   bool cancelled = false;
   bool started = false;
   bool disposed = false;
+  String? startedPath;
 
   @override
   Future<bool> hasPermission() async => permitted;
@@ -288,10 +300,12 @@ class _FakeRecorder implements MaterialRecorder {
   @override
   Future<void> start(String path) async {
     started = true;
+    startedPath = path;
+    if (writeOnStart != null) await File(path).writeAsBytes(writeOnStart!);
   }
 
   @override
-  Future<String?> stop() async => null;
+  Future<String?> stop() async => startedPath;
 
   @override
   Future<void> cancel() async {
@@ -301,6 +315,17 @@ class _FakeRecorder implements MaterialRecorder {
   @override
   Future<void> dispose() async {
     disposed = true;
+  }
+}
+
+/// 录音对话框里有真实临时目录 IO，需要让出真实事件循环再 pump。
+/// 录音中每秒都有计时 setState，这里不能 pumpAndSettle，否则永远等不到静止。
+Future<void> _flushIo(WidgetTester tester) async {
+  for (var i = 0; i < 4; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await tester.pump();
   }
 }
 
@@ -430,7 +455,9 @@ void main() {
 
     expect(repository.lastSaved?.title, '机器学习 第三章');
     // 窄屏新建后直接进详情，标题出现在输入框里。
-    final titleField = tester.widget<TextField>(find.byKey(const Key('task-title')));
+    final titleField = tester.widget<TextField>(
+      find.byKey(const Key('task-title')),
+    );
     expect(titleField.controller?.text, '机器学习 第三章');
 
     await tester.tap(find.byType(BackButton));
@@ -448,10 +475,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ActionChip, '机器学习'));
     await tester.pump();
-    await tester.enterText(
-      find.byKey(const Key('new-task-title')),
-      '第四章 贝叶斯',
-    );
+    await tester.enterText(find.byKey(const Key('new-task-title')), '第四章 贝叶斯');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
@@ -466,8 +490,9 @@ void main() {
     await _pumpApp(tester, repository);
 
     // 宽屏默认选中第一条。
-    final titleField =
-        tester.widget<TextField>(find.byKey(const Key('task-title')));
+    final titleField = tester.widget<TextField>(
+      find.byKey(const Key('task-title')),
+    );
     expect(titleField.controller?.text, '第三章 决策树');
 
     await tester.enterText(find.byKey(const Key('task-title')), '第三章 决策树（改）');
@@ -497,9 +522,8 @@ void main() {
   });
 
   testWidgets('保存失败时提示，编辑内容不丢，再改一次能存上', (tester) async {
-    final repository =
-        _UnreliableTaskRepository([_task(id: 'a', title: '第三章')])
-          ..failSaveOnce = true;
+    final repository = _UnreliableTaskRepository([_task(id: 'a', title: '第三章')])
+      ..failSaveOnce = true;
     await _pumpApp(tester, repository, size: const Size(500, 900));
 
     await tester.tap(find.text('第三章'));
@@ -524,9 +548,8 @@ void main() {
   });
 
   testWidgets('删除失败时留在详情页并提示', (tester) async {
-    final repository =
-        _UnreliableTaskRepository([_task(id: 'a', title: '第三章')])
-          ..failDeleteOnce = true;
+    final repository = _UnreliableTaskRepository([_task(id: 'a', title: '第三章')])
+      ..failDeleteOnce = true;
     await _pumpApp(tester, repository, size: const Size(500, 900));
 
     await tester.tap(find.text('第三章'));
@@ -775,12 +798,7 @@ void main() {
         materials: const [material],
         anchor: const Anchor(materialId: 'm1', page: 4),
         annotations: [
-          _annotation(
-            id: 'n1',
-            materialId: 'm1',
-            page: 4,
-            note: '信息增益的定义',
-          ),
+          _annotation(id: 'n1', materialId: 'm1', page: 4, note: '信息增益的定义'),
         ],
       ),
     ]);
@@ -906,9 +924,7 @@ void main() {
   });
 
   testWidgets('下一步清单可以添加、勾完成、删除', (tester) async {
-    final repository = MemoryTaskRepository([
-      _task(id: 'a', title: '第三章 决策树'),
-    ]);
+    final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章 决策树')]);
     await _pumpApp(tester, repository, size: const Size(500, 900));
 
     await tester.tap(find.text('第三章 决策树'));
@@ -938,11 +954,7 @@ void main() {
 
   testWidgets('下一步支持回车添加、拒绝重复，完成后摘要顺延', (tester) async {
     final repository = MemoryTaskRepository([
-      _task(
-        id: 'a',
-        title: '第三章',
-        nextSteps: const ['做习题 3', '重看第 4 页'],
-      ),
+      _task(id: 'a', title: '第三章', nextSteps: const ['做习题 3', '重看第 4 页']),
     ]);
     await _pumpApp(tester, repository, size: const Size(500, 900));
 
@@ -953,20 +965,14 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
-    expect(
-      repository.lastSaved?.nextSteps,
-      ['做习题 3', '重看第 4 页', '整理错题'],
-    );
+    expect(repository.lastSaved?.nextSteps, ['做习题 3', '重看第 4 页', '整理错题']);
 
     await tester.enterText(find.byKey(const Key('next-step-input')), '做习题 3');
     await tester.pump();
     await tester.tap(find.byKey(const Key('next-step-add')));
     await tester.pumpAndSettle();
     expect(find.text('这一步已经在清单里了'), findsOneWidget);
-    expect(
-      repository.lastSaved?.nextSteps,
-      ['做习题 3', '重看第 4 页', '整理错题'],
-    );
+    expect(repository.lastSaved?.nextSteps, ['做习题 3', '重看第 4 页', '整理错题']);
 
     await tester.tap(find.byType(Checkbox).first);
     await tester.pump(const Duration(milliseconds: 400));
@@ -1057,10 +1063,7 @@ void main() {
     // 先走一遍取消：不该留下任何批注。
     await tester.tap(find.byKey(const Key('reader-add-annotation')));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('annotation-input')),
-      '不要这条',
-    );
+    await tester.enterText(find.byKey(const Key('annotation-input')), '不要这条');
     await tester.pump();
     await tester.tap(find.byKey(const Key('annotation-cancel')));
     await tester.pumpAndSettle();
@@ -1086,8 +1089,7 @@ void main() {
     expect(find.text('重点看信息增益的定义'), findsOneWidget);
     expect(find.text('课件图片'), findsWidgets);
 
-    final delete =
-        find.byKey(ValueKey('annotation-delete-${saved.single.id}'));
+    final delete = find.byKey(ValueKey('annotation-delete-${saved.single.id}'));
     await tester.ensureVisible(delete);
     await tester.tap(delete);
     await tester.pumpAndSettle();
@@ -1219,9 +1221,7 @@ void main() {
   });
 
   testWidgets('详情页可以新建一份纯笔记材料', (tester) async {
-    final repository = MemoryTaskRepository([
-      _task(id: 'a', title: '第三章'),
-    ]);
+    final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
     await _pumpApp(tester, repository, size: const Size(500, 900));
 
     await tester.tap(find.text('第三章'));
@@ -1230,10 +1230,7 @@ void main() {
     await tester.tap(find.byKey(const Key('material-add-note')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('note-name')), '课堂笔记');
-    await tester.enterText(
-      find.byKey(const Key('note-body')),
-      '决策树的信息增益',
-    );
+    await tester.enterText(find.byKey(const Key('note-body')), '决策树的信息增益');
     await tester.tap(find.byKey(const Key('note-save')));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 400));
@@ -1267,10 +1264,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('citation-authors')), '周志华');
     await tester.enterText(find.byKey(const Key('citation-year')), '2016');
-    await tester.enterText(
-      find.byKey(const Key('citation-source')),
-      '清华大学出版社',
-    );
+    await tester.enterText(find.byKey(const Key('citation-source')), '清华大学出版社');
     await tester.tap(find.byKey(const Key('citation-save')));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 400));
@@ -1294,7 +1288,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
 
-    expect(repository.findById('a')!.materials.single.citation!.isEmpty, isTrue);
+    expect(
+      repository.findById('a')!.materials.single.citation!.isEmpty,
+      isTrue,
+    );
     expect(find.text('共 30 页'), findsOneWidget);
   });
 
@@ -1392,9 +1389,7 @@ void main() {
   });
 
   testWidgets('没有麦克风权限时录音给出明确提示', (tester) async {
-    final repository = MemoryTaskRepository([
-      _task(id: 'a', title: '第三章'),
-    ]);
+    final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
     _FakeRecorder? recorder;
     await _pumpApp(
       tester,
@@ -1423,7 +1418,14 @@ void main() {
       const AnnotationSettings(editing: true, stylusOnly: true),
     );
     final commits =
-        <({int page, AnnotationKind kind, List<RectD> rects, List<OffsetD> points})>[];
+        <
+          ({
+            int page,
+            AnnotationKind kind,
+            List<RectD> rects,
+            List<OffsetD> points,
+          })
+        >[];
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1437,9 +1439,12 @@ void main() {
                 page: 2,
                 settings: settings,
                 onCommit: (page, kind, color, rects, points) {
-                  commits.add(
-                    (page: page, kind: kind, rects: rects, points: points),
-                  );
+                  commits.add((
+                    page: page,
+                    kind: kind,
+                    rects: rects,
+                    points: points,
+                  ));
                 },
               ),
             ),
@@ -1562,9 +1567,7 @@ void main() {
         name: '第三讲录音',
         duration: 3725,
         timestamp: 3725,
-        transcript: [
-          TranscriptSegment(id: 's1', start: 0, end: 5, text: '一句'),
-        ],
+        transcript: [TranscriptSegment(id: 's1', start: 0, end: 5, text: '一句')],
       ),
       StudyMaterial(
         id: 'm3',
@@ -1713,7 +1716,8 @@ void main() {
               id: 'n1',
               materialId: 'm1',
               page: 5,
-              note: '这一页把信息增益、信息增益率和基尼指数的差别讲清楚了，'
+              note:
+                  '这一页把信息增益、信息增益率和基尼指数的差别讲清楚了，'
                   '下次复习时从这里开始，再对照习题 4.2 的第 3 问。',
             ),
           ],
@@ -1994,9 +1998,7 @@ void main() {
     final handle = tester.ensureSemantics();
     await _pumpApp(
       tester,
-      MemoryTaskRepository([
-        _task(id: 'a', title: '第三章 决策树', course: '机器学习'),
-      ]),
+      MemoryTaskRepository([_task(id: 'a', title: '第三章 决策树', course: '机器学习')]),
     );
 
     expect(
@@ -2054,7 +2056,9 @@ void main() {
     await _pumpApp(tester, repository);
 
     await repository.save(
-      repository.findById('a')!.withReadingPosition(
+      repository
+          .findById('a')!
+          .withReadingPosition(
             materialId: 'm1',
             page: 8,
             now: DateTime.now().toUtc(),
@@ -2337,10 +2341,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repository.findById('a')!.materials.map((m) => m.id), ['m1']);
-      expect(
-        repository.findById('a')!.liveAnnotations.single.note,
-        '熵的计算',
-      );
+      expect(repository.findById('a')!.liveAnnotations.single.note, '熵的计算');
       expect(releaser.released, isEmpty);
 
       await tester.pump(const Duration(seconds: 6));
@@ -2430,7 +2431,11 @@ void main() {
     test('最后一个引用消失后删掉副本', () async {
       final file = await seedFile();
       final repository = MemoryTaskRepository([
-        _task(id: 'b', title: 'B', materials: [material('m2', fingerprint: 'other')]),
+        _task(
+          id: 'b',
+          title: 'B',
+          materials: [material('m2', fingerprint: 'other')],
+        ),
       ]);
 
       // B 用的是另一份讲义，全库只剩 a 引用 abc123，a 移除后应当回收。
@@ -2478,6 +2483,858 @@ void main() {
       await MaterialReleaser(store, repository).sweep();
 
       expect(await file.exists(), isFalse);
+    });
+  });
+
+  group('详情页交互补充', () {
+    testWidgets('宽屏点列表切换任务，右侧详情跟着换', (tester) async {
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第一章'),
+        _task(id: 'b', title: '第二章'),
+      ]);
+      await _pumpApp(tester, repository);
+
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('task-title')))
+            .controller
+            ?.text,
+        '第一章',
+      );
+      await tester.tap(find.text('第二章'));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('task-title')))
+            .controller
+            ?.text,
+        '第二章',
+      );
+    });
+
+    testWidgets('首页「接着上次」在多条可续任务里选最近更新的', (tester) async {
+      final now = DateTime.now().toUtc();
+      const oldMaterial = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.pdf,
+        name: '旧讲义.pdf',
+        page: 1,
+        pageCount: 10,
+      );
+      const newMaterial = StudyMaterial(
+        id: 'm2',
+        kind: MaterialKind.pdf,
+        name: '新讲义.pdf',
+        page: 3,
+        pageCount: 20,
+      );
+      final repository = MemoryTaskRepository([
+        _task(
+          id: 'a',
+          title: '旧任务',
+          materials: const [oldMaterial],
+          anchor: const Anchor(materialId: 'm1', page: 1),
+          updatedAt: now.subtract(const Duration(minutes: 20)),
+        ),
+        _task(
+          id: 'b',
+          title: '新任务',
+          materials: const [newMaterial],
+          anchor: const Anchor(materialId: 'm2', page: 3),
+          updatedAt: now.subtract(const Duration(minutes: 2)),
+        ),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+
+      final banner = find.byKey(const Key('resume-banner'));
+      expect(banner, findsOneWidget);
+      expect(
+        find.descendant(of: banner, matching: find.textContaining('新讲义.pdf')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: banner, matching: find.textContaining('旧讲义.pdf')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('详情页可以编辑描述、补一句进度，并把下一步勾上/取消勾选', (tester) async {
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', nextSteps: const ['复习第 4 页']),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final description = find.byKey(const Key('task-description'));
+      await tester.ensureVisible(description);
+      await tester.enterText(description, '整理第三章笔记');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.description, '整理第三章笔记');
+
+      final toggle = find.byKey(const Key('progress-note-toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final progress = find.byKey(const Key('task-progress'));
+      await tester.ensureVisible(progress);
+      await tester.enterText(progress, '卡在信息增益');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.progress.note, '卡在信息增益');
+
+      // 勾上一条待办，再取消勾选一条已完成的。
+      final doneStep = find.text('看完第三章');
+      expect(doneStep, findsNothing);
+      await tester.enterText(find.byKey(const Key('next-step-input')), '看完第三章');
+      await tester.tap(find.byKey(const Key('next-step-add')));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.nextSteps, ['复习第 4 页', '看完第三章']);
+
+      await tester.ensureVisible(find.text('看完第三章'));
+      var boxes = find.byType(Checkbox);
+      expect(boxes, findsNWidgets(2));
+      await tester.tap(boxes.at(1));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.nextStepsDone, ['看完第三章']);
+
+      await tester.ensureVisible(find.text('看完第三章'));
+      boxes = find.byType(Checkbox);
+      expect(boxes, findsNWidgets(2));
+      await tester.tap(boxes.at(1));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.nextStepsDone, isEmpty);
+      expect(repository.findById('a')!.nextSteps, ['复习第 4 页', '看完第三章']);
+    });
+
+    testWidgets('删除任务确认框点取消，任务和详情都保留', (tester) async {
+      final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final delete = find.text('删除');
+      await tester.ensureVisible(delete);
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      expect(find.text('删除这个任务？'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.deleted, isFalse);
+      expect(find.byKey(const Key('task-title')), findsOneWidget);
+    });
+
+    testWidgets('引用信息可以取消；改一份材料不影响另一份', (tester) async {
+      const m1 = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.pdf,
+        name: '讲义.pdf',
+        page: 1,
+        pageCount: 30,
+      );
+      const m2 = StudyMaterial(
+        id: 'm2',
+        kind: MaterialKind.image,
+        name: '课件.png',
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [m1, m2]),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final editM1 = find.byKey(const ValueKey('citation-edit-m1'));
+      await tester.ensureVisible(editM1);
+      await tester.tap(editM1);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('citation-authors')), '周志华');
+      await tester.tap(find.byKey(const Key('citation-cancel')));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.materialById('m1')!.citation, isNull);
+
+      await tester.ensureVisible(editM1);
+      await tester.tap(editM1);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('citation-authors')), '周志华');
+      await tester.tap(find.byKey(const Key('citation-save')));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      final task = repository.findById('a')!;
+      expect(task.materialById('m1')!.citation!.authors, '周志华');
+      expect(task.materialById('m2')!.citation, isNull);
+      expect(task.materialById('m2')!.name, '课件.png');
+    });
+
+    testWidgets('新建笔记对话框点取消不产生材料', (tester) async {
+      final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final addNote = find.byKey(const Key('material-add-note'));
+      await tester.ensureVisible(addNote);
+      await tester.tap(addNote);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('note-name')), '草稿');
+      await tester.tap(find.byKey(const Key('note-cancel')));
+      await tester.pumpAndSettle();
+
+      expect(repository.findById('a')!.materials, isEmpty);
+    });
+
+    testWidgets('高亮标注在详情页显示为高亮标注', (tester) async {
+      final now = DateTime.utc(2026, 12, 21, 9);
+      final repository = MemoryTaskRepository([
+        _task(
+          id: 'a',
+          title: '第三章',
+          materials: const [
+            StudyMaterial(
+              id: 'm1',
+              kind: MaterialKind.pdf,
+              name: '讲义.pdf',
+              page: 1,
+              pageCount: 30,
+            ),
+          ],
+          annotations: [
+            Annotation(
+              id: 'hl1',
+              materialId: 'm1',
+              page: 3,
+              kind: AnnotationKind.highlight,
+              color: '#fcd34d',
+              rects: const [RectD(0.1, 0.2, 0.5, 0.1)],
+              createdAt: now,
+              updatedAt: now,
+            ),
+          ],
+        ),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('高亮标注'), findsOneWidget);
+      expect(find.text('讲义.pdf · 第 3 页'), findsOneWidget);
+    });
+
+    testWidgets('导入遇到意外错误时给出通用提示', (tester) async {
+      final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: _BrokenMaterialStore(),
+        filePicker: () async => PickedMaterialFile(
+          file: File('whatever.pdf'),
+          name: '讲义.pdf',
+          kind: MaterialKind.pdf,
+        ),
+      );
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final add = find.byKey(const Key('material-add'));
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+
+      expect(find.text('添加失败，请重试'), findsOneWidget);
+      expect(repository.findById('a')!.materials, isEmpty);
+    });
+
+    testWidgets('截止日期早于可选范围时也能打开日期选择器，取消后不变', (tester) async {
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '旧任务', dueAt: '2020-01-01'),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('旧任务'));
+      await tester.pumpAndSettle();
+
+      final due = find.text('1月1日截止');
+      await tester.ensureVisible(due);
+      await tester.tap(due);
+      await tester.pumpAndSettle();
+      expect(find.text('选择截止日期'), findsOneWidget);
+
+      await tester.tap(find.text('取消').last);
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.dueAt, '2020-01-01');
+    });
+
+    testWidgets('外部写入会同步描述和进度到正在显示的详情', (tester) async {
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', progress: '旧进度'),
+      ]);
+      await _pumpApp(tester, repository);
+      final current = repository.findById('a')!;
+      await repository.save(
+        current.copyWith(
+          description: '外部描述',
+          progress: current.progress.copyWith(
+            note: '外部进度',
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('task-description')))
+            .controller
+            ?.text,
+        '外部描述',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('task-progress')))
+            .controller
+            ?.text,
+        '外部进度',
+      );
+    });
+  });
+
+  group('详情页录音全流程', () {
+    Future<void> recordOnce(WidgetTester tester, _FakeRecorder recorder) async {
+      await tester.tap(find.byKey(const Key('material-record')));
+      await tester.pump();
+      await _flushIo(tester);
+      await tester.tap(find.byKey(const Key('record-stop')));
+      await _flushIo(tester);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('录音成功后直接成为音频材料，并清理临时文件', (tester) async {
+      final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+      final recorder = _FakeRecorder(writeOnStart: const [1, 2, 3, 4]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: _FakeMaterialStore(),
+        recorder: () => recorder,
+      );
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final record = find.byKey(const Key('material-record'));
+      await tester.ensureVisible(record);
+      await recordOnce(tester, recorder);
+
+      final material = repository.findById('a')!.materials.single;
+      expect(material.kind, MaterialKind.audio);
+      expect(material.name, startsWith('录音 '));
+      expect(material.source, 'record');
+      expect(material.duration, isNotNull);
+      expect(material.filePath, isNotNull);
+      expect(find.text('录音已存进材料'), findsOneWidget);
+      expect(Directory(recorder.startedPath!).parent.existsSync(), isFalse);
+    });
+
+    testWidgets('录音导入失败时提示原因，不留下材料，临时文件照样清掉', (tester) async {
+      final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+      final recorder = _FakeRecorder(writeOnStart: const [1]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: _FailingMaterialStore(),
+        recorder: () => recorder,
+      );
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final record = find.byKey(const Key('material-record'));
+      await tester.ensureVisible(record);
+      await recordOnce(tester, recorder);
+
+      expect(find.text('找不到这个文件'), findsOneWidget);
+      expect(repository.findById('a')!.materials, isEmpty);
+      expect(Directory(recorder.startedPath!).parent.existsSync(), isFalse);
+    });
+
+    testWidgets('录音导入意外失败时提示录音没保存上', (tester) async {
+      final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+      final recorder = _FakeRecorder(writeOnStart: const [1]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: _BrokenMaterialStore(),
+        recorder: () => recorder,
+      );
+      await tester.tap(find.text('第三章'));
+      await tester.pumpAndSettle();
+
+      final record = find.byKey(const Key('material-record'));
+      await tester.ensureVisible(record);
+      await recordOnce(tester, recorder);
+
+      expect(find.text('录音没保存上，请重试'), findsOneWidget);
+      expect(repository.findById('a')!.materials, isEmpty);
+      expect(Directory(recorder.startedPath!).parent.existsSync(), isFalse);
+    });
+  });
+
+  group('阅读器补充场景', () {
+    Future<Directory> seedAudio(
+      WidgetTester tester, {
+      String name = 'lecture.m4a',
+      List<int> bytes = const [1, 2, 3],
+    }) async {
+      late Directory temp;
+      await tester.runAsync(() async {
+        temp = await Directory.systemTemp.createTemp('jixu-audio-extra');
+        await Directory('${temp.path}/materials').create(recursive: true);
+        await File('${temp.path}/materials/$name').writeAsBytes(bytes);
+      });
+      addTearDown(() {
+        try {
+          temp.deleteSync(recursive: true);
+        } on FileSystemException {
+          // 清不掉不影响断言。
+        }
+      });
+      return temp;
+    }
+
+    Future<void> openMaterial(
+      WidgetTester tester,
+      String taskTitle,
+      String materialName,
+    ) async {
+      await tester.tap(find.text(taskTitle));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(materialName));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      // 图片解码、文件读取都是真实异步 IO，多让几轮事件循环再断言。
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('音频没有听写稿时显示引导，并能贴入听写稿', (tester) async {
+      final temp = await seedAudio(tester);
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.audio,
+        name: '第三讲录音',
+        fingerprint: 'a1',
+        filePath: 'materials/lecture.m4a',
+        duration: 100,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      final player = _FakeAudioPlayer();
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+        audioPlayer: () => player,
+      );
+      await openMaterial(tester, '第三章', '第三讲录音');
+
+      expect(find.textContaining('还没有听写稿'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('transcript-edit')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('transcript-input')),
+        '00:10 第一句',
+      );
+      await tester.tap(find.byKey(const Key('transcript-save')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpAndSettle();
+
+      final transcript = repository.findById('a')!.materials.single.transcript;
+      expect(transcript.single.text, '第一句');
+      expect(transcript.single.start, 10);
+      expect(find.textContaining('第一句'), findsOneWidget);
+    });
+
+    testWidgets('音频加载失败时给出明确提示', (tester) async {
+      final temp = await seedAudio(tester, name: 'broken.m4a');
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.audio,
+        name: '坏录音',
+        fingerprint: 'a1',
+        filePath: 'materials/broken.m4a',
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      final player = _FakeAudioPlayer()..failLoad = true;
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+        audioPlayer: () => player,
+      );
+      await openMaterial(tester, '第三章', '坏录音');
+
+      expect(find.text('这段录音打不开，文件可能不完整'), findsOneWidget);
+      expect(find.byKey(const Key('audio-toggle')), findsNothing);
+    });
+
+    testWidgets('音频播完回到开头，并把已听完的位置记下来', (tester) async {
+      final temp = await seedAudio(tester);
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.audio,
+        name: '第三讲录音',
+        fingerprint: 'a1',
+        filePath: 'materials/lecture.m4a',
+        timestamp: 5,
+        duration: 60,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      final player = _FakeAudioPlayer();
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+        audioPlayer: () => player,
+      );
+      await openMaterial(tester, '第三章', '第三讲录音');
+
+      await tester.tap(find.byKey(const Key('audio-toggle')));
+      await tester.pumpAndSettle();
+      expect(player.isPlaying, isTrue);
+      player.emitPosition(const Duration(seconds: 10));
+      await tester.pump();
+
+      player.emitComplete();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('播放'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.materials.single.timestamp, 0);
+    });
+
+    testWidgets('音频暂停会立刻记下当前位置，±10 秒可跳转并在 0 处夹住', (tester) async {
+      final temp = await seedAudio(tester);
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.audio,
+        name: '第三讲录音',
+        fingerprint: 'a1',
+        filePath: 'materials/lecture.m4a',
+        duration: 120,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      final player = _FakeAudioPlayer();
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+        audioPlayer: () => player,
+      );
+      await openMaterial(tester, '第三章', '第三讲录音');
+      player.emitDuration(const Duration(seconds: 120));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('audio-toggle')));
+      await tester.pumpAndSettle();
+      player.emitPosition(const Duration(seconds: 35));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('audio-toggle')));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.materials.single.timestamp, 35);
+
+      await tester.tap(find.byKey(const Key('audio-forward-10')));
+      await tester.pumpAndSettle();
+      expect(player.lastSeek, const Duration(seconds: 45));
+
+      await tester.tap(find.byKey(const Key('audio-back-10')));
+      await tester.pumpAndSettle();
+      expect(player.lastSeek, const Duration(seconds: 35));
+
+      player.emitPosition(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('audio-back-10')));
+      await tester.pumpAndSettle();
+      expect(player.lastSeek, Duration.zero);
+    });
+
+    testWidgets('听写稿点取消不改内容', (tester) async {
+      final temp = await seedAudio(tester);
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.audio,
+        name: '第三讲录音',
+        fingerprint: 'a1',
+        filePath: 'materials/lecture.m4a',
+        duration: 60,
+        transcript: [
+          TranscriptSegment(id: 's1', start: 0, end: 30, text: '原句'),
+        ],
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+        audioPlayer: _FakeAudioPlayer.new,
+      );
+      await openMaterial(tester, '第三章', '第三讲录音');
+
+      await tester.tap(find.byKey(const Key('transcript-edit')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('transcript-input')),
+        '00:00 改掉',
+      );
+      await tester.tap(find.byKey(const Key('transcript-cancel')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpAndSettle();
+
+      expect(
+        repository.findById('a')!.materials.single.transcript.single.text,
+        '原句',
+      );
+    });
+
+    testWidgets('图片文件损坏时提示打不开', (tester) async {
+      late Directory temp;
+      await tester.runAsync(() async {
+        temp = await Directory.systemTemp.createTemp('jixu-bad-image');
+        await Directory('${temp.path}/materials').create(recursive: true);
+        await File('${temp.path}/materials/bad.png').writeAsBytes([1, 2, 3]);
+      });
+      addTearDown(() {
+        try {
+          temp.deleteSync(recursive: true);
+        } on FileSystemException {
+          // 清不掉不影响断言。
+        }
+      });
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.image,
+        name: '坏图片',
+        fingerprint: 'i1',
+        filePath: 'materials/bad.png',
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+      );
+      await openMaterial(tester, '第三章', '坏图片');
+
+      expect(find.text('这张图片打不开'), findsOneWidget);
+    });
+
+    testWidgets('任务被删除时阅读器给出明确提示', (tester) async {
+      final temp = Directory.systemTemp.createTempSync('jixu-reader-gone');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            taskRepositoryProvider.overrideWithValue(MemoryTaskRepository()),
+            materialStoreProvider.overrideWithValue(
+              MaterialStore(directory: temp),
+            ),
+          ],
+          child: const MaterialApp(
+            home: MaterialReaderPage(taskId: 'gone', materialId: 'm1'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('这个任务已被删除'), findsOneWidget);
+    });
+
+    testWidgets('材料被移除时阅读器给出明确提示', (tester) async {
+      final temp = Directory.systemTemp.createTempSync('jixu-reader-removed');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            taskRepositoryProvider.overrideWithValue(
+              MemoryTaskRepository([_task(id: 'a', title: '第三章')]),
+            ),
+            materialStoreProvider.overrideWithValue(
+              MaterialStore(directory: temp),
+            ),
+          ],
+          child: const MaterialApp(
+            home: MaterialReaderPage(taskId: 'a', materialId: 'm1'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('这份材料已被移除'), findsOneWidget);
+    });
+
+    testWidgets('图片阅读器里可以切换工具/颜色/仅手写笔，手写后撤销再画高亮', (tester) async {
+      late Directory temp;
+      await tester.runAsync(() async {
+        temp = await Directory.systemTemp.createTemp('jixu-image-annot');
+        await Directory('${temp.path}/materials').create(recursive: true);
+        await File('${temp.path}/materials/slide.png')
+            .writeAsBytes(base64Decode(_tinyPng));
+      });
+      addTearDown(() {
+        try {
+          temp.deleteSync(recursive: true);
+        } on FileSystemException {
+          // 清不掉不影响断言。
+        }
+      });
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.image,
+        name: '课件图片',
+        fingerprint: 'img1',
+        filePath: 'materials/slide.png',
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(500, 900),
+        materialStore: MaterialStore(directory: temp),
+      );
+      await openMaterial(tester, '第三章', '课件图片');
+
+      await tester.tap(find.byKey(const Key('reader-annotate')));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('annotation-toolbar')), findsOneWidget);
+      expect(find.text('手指或手写笔都能写；写完点完成再翻页'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reader-stylus-only')));
+      await tester.pumpAndSettle();
+      expect(find.text('手写笔书写，手指翻页缩放'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('reader-stylus-only')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('reader-color-#60a5fa')));
+      await tester.pumpAndSettle();
+
+      final surface = find.byKey(const Key('annotation-surface'));
+      final rect = tester.getRect(surface);
+      final pen = await tester.startGesture(
+        rect.topLeft + const Offset(40, 40),
+        kind: PointerDeviceKind.stylus,
+      );
+      await pen.moveBy(const Offset(60, 30));
+      await pen.up();
+      await tester.pumpAndSettle();
+
+      var task = repository.findById('a')!;
+      expect(task.liveAnnotations, hasLength(1));
+      expect(task.liveAnnotations.single.kind, AnnotationKind.ink);
+      expect(task.liveAnnotations.single.color, '#60a5fa');
+
+      final undo = tester.widget<IconButton>(
+        find.byKey(const Key('reader-undo')),
+      );
+      expect(undo.onPressed, isNotNull);
+      await tester.tap(find.byKey(const Key('reader-undo')));
+      await tester.pumpAndSettle();
+      expect(repository.findById('a')!.liveAnnotations, isEmpty);
+
+      await tester.tap(find.byKey(const Key('reader-tool-highlight')));
+      await tester.pumpAndSettle();
+      final surface2 = find.byKey(const Key('annotation-surface'));
+      final rect2 = tester.getRect(surface2);
+      await tester.dragFrom(
+        rect2.topLeft + const Offset(50, 60),
+        const Offset(80, 30),
+      );
+      await tester.pumpAndSettle();
+
+      task = repository.findById('a')!;
+      expect(task.liveAnnotations, hasLength(1));
+      expect(task.liveAnnotations.single.kind, AnnotationKind.highlight);
+
+      await tester.tap(find.byKey(const Key('reader-annotate-done')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('annotation-toolbar')), findsNothing);
+    });
+
+    testWidgets('纯笔记保存成功后标签变已保存；保存失败时提示且不谎报', (tester) async {
+      final repository = _UnreliableTaskRepository([
+        _task(
+          id: 'a',
+          title: '第三章',
+          materials: const [
+            StudyMaterial(
+              id: 'm1',
+              kind: MaterialKind.note,
+              name: '课堂笔记',
+              note: '开头',
+            ),
+          ],
+        ),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await openMaterial(tester, '第三章', '课堂笔记');
+
+      expect(find.text('纯笔记 · 自动保存'), findsOneWidget);
+      final field = find.byKey(const Key('note-content'));
+      await tester.enterText(field, '写完保存');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpAndSettle();
+      expect(find.text('纯笔记 · 已保存'), findsOneWidget);
+
+      repository.failSaveOnce = true;
+      await tester.enterText(field, '这次会失败');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpAndSettle();
+      expect(find.text('没保存上，请检查存储空间'), findsOneWidget);
+      expect(find.text('纯笔记 · 没保存上'), findsOneWidget);
     });
   });
 }

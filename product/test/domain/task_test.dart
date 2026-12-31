@@ -252,11 +252,7 @@ void main() {
           .withReadingPosition(materialId: 'a', page: 3, now: now)
           .withReadingPosition(materialId: 'b', page: 7, now: now);
 
-      expect(
-        afterB.materialById('a')?.page,
-        3,
-        reason: '读另一份不该覆盖这份的页码',
-      );
+      expect(afterB.materialById('a')?.page, 3, reason: '读另一份不该覆盖这份的页码');
       expect(afterB.materialById('b')?.page, 7);
       expect(afterB.progress.anchor, const Anchor(materialId: 'b', page: 7));
     });
@@ -327,11 +323,7 @@ void main() {
         now: now,
       );
       expect(both.materialById('m1')?.page, 2);
-      expect(
-        both.materialById('m1')?.timestamp,
-        42.5,
-        reason: '只传页码时不能把秒数抹掉',
-      );
+      expect(both.materialById('m1')?.timestamp, 42.5, reason: '只传页码时不能把秒数抹掉');
     });
 
     test('withMaterial 只替换同一份材料，并刷新更新时间', () {
@@ -362,6 +354,109 @@ void main() {
         isTrue,
         reason: '材料不在这个任务里时不应凭空加进去',
       );
+    });
+  });
+
+  group('序列化边界与容错', () {
+    test('转写句、偏移点、矩形往返不丢字段，缺失字段按零值兜底', () {
+      const segment = TranscriptSegment(
+        id: 's1',
+        start: 1.5,
+        end: 4,
+        text: '一句',
+      );
+      expect(
+        TranscriptSegment.fromJson(segment.toJson()).toJson(),
+        segment.toJson(),
+      );
+      final legacySegment = TranscriptSegment.fromJson({});
+      expect(legacySegment.id, '');
+      expect(legacySegment.start, 0);
+      expect(legacySegment.end, 0);
+      expect(legacySegment.text, '');
+
+      const point = OffsetD(0.25, 0.75);
+      expect(OffsetD.fromJson(point.toJson()).toJson(), point.toJson());
+      expect(OffsetD.fromJson({}).x, 0);
+
+      const rect = RectD(0.1, 0.2, 0.3, 0.4);
+      expect(RectD.fromJson(rect.toJson()).toJson(), rect.toJson());
+      expect(RectD.fromJson({}).w, 0);
+    });
+
+    test('未知材料类型回落到纯笔记，未知设备回落到电脑', () {
+      final material = StudyMaterial.fromJson({
+        'id': 'm',
+        'kind': 'video',
+        'name': '视频',
+      });
+      expect(material.kind, MaterialKind.note);
+
+      final progress = Progress.fromJson({
+        'lastDevice': 'watch',
+        'updatedAt': '2026-12-21T09:00:00.000Z',
+      });
+      expect(progress.lastDevice, DeviceKind.desktop);
+      expect(progress.anchor, isNull);
+    });
+
+    test('Progress.copyWith 可更新设备与时间，锚点保留', () {
+      final at = DateTime.utc(2026, 12, 21, 9);
+      final progress = Progress(
+        note: 'n',
+        anchor: const Anchor(materialId: 'm', page: 2),
+        updatedAt: at,
+        lastDevice: DeviceKind.desktop,
+      );
+      final next = progress.copyWith(
+        updatedAt: at.add(const Duration(minutes: 1)),
+        lastDevice: DeviceKind.tablet,
+      );
+      expect(next.note, 'n');
+      expect(next.anchor, const Anchor(materialId: 'm', page: 2));
+      expect(next.lastDevice, DeviceKind.tablet);
+      expect(next.updatedAt, at.add(const Duration(minutes: 1)));
+    });
+
+    test('锚点相等性与 hashCode 覆盖全部字段', () {
+      const a = Anchor(materialId: 'm', page: 2, paragraph: 3, timestamp: 4.5);
+      const b = Anchor(materialId: 'm', page: 2, paragraph: 3, timestamp: 4.5);
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect({a}.contains(b), isTrue);
+      expect(Anchor.fromJson(a.toJson()).toJson(), a.toJson());
+    });
+
+    test('引用信息 copyWith 可补齐每个字段，摘要只拼作者/年份/出处', () {
+      final filled = const Citation().copyWith(
+        authors: 'A',
+        title: 'T',
+        year: '2020',
+        source: 'S',
+        doi: '10/x',
+        url: 'https://x',
+      );
+      expect(filled.label, 'A · 2020 · S');
+      expect(filled.toJson()['title'], 'T');
+      expect(filled.toJson()['doi'], '10/x');
+      expect(filled.toJson()['url'], 'https://x');
+      expect(filled.isEmpty, isFalse);
+    });
+
+    test('材料转写与来源能序列化', () {
+      const material = StudyMaterial(
+        id: 'm',
+        kind: MaterialKind.audio,
+        name: '录音',
+        source: 'record',
+        transcript: [TranscriptSegment(id: 's', start: 0, end: 2, text: '你好')],
+        duration: 2,
+      );
+      final json = material.toJson();
+      expect(json['source'], 'record');
+      final restored = StudyMaterial.fromJson(json);
+      expect(restored.transcript.single.text, '你好');
+      expect(restored.source, 'record');
     });
   });
 }

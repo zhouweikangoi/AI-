@@ -325,11 +325,18 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
 
   Future<void> _pickDue() async {
     final now = DateTime.now();
+    final first = DateTime(now.year - 1);
+    final last = DateTime(now.year + 5);
+    // 旧任务的截止日可能早于可选范围，不夹紧的话日期选择器会直接断言失败。
+    final existing = parseYmd(_draft.dueAt) ?? now;
+    final initial = existing.isBefore(first)
+        ? first
+        : (existing.isAfter(last) ? last : existing);
     final picked = await showDatePicker(
       context: context,
-      initialDate: parseYmd(_draft.dueAt) ?? now,
-      firstDate: DateTime(now.year - 1),
-      lastDate: DateTime(now.year + 5),
+      initialDate: initial,
+      firstDate: first,
+      lastDate: last,
       helpText: '选择截止日期',
     );
     if (picked == null || !mounted) return;
