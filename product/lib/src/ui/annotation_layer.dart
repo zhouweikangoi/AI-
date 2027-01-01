@@ -8,6 +8,9 @@ import 'format.dart';
 /// 标注可用的颜色；第一项是默认的琥珀色。
 const annotationColors = <String>['#fcd34d', '#f87171', '#60a5fa', '#34d399'];
 
+/// 标注模式的工具：手写笔、荧光笔、橡皮擦。
+enum AnnotationTool { pen, highlighter, eraser }
+
 /// 标注模式的当前状态。
 ///
 /// 用 ValueListenable 传进页面覆盖层，是因为 PdfViewer 不会因为回调变了
@@ -15,19 +18,19 @@ const annotationColors = <String>['#fcd34d', '#f87171', '#60a5fa', '#34d399'];
 class AnnotationSettings {
   const AnnotationSettings({
     this.editing = false,
-    this.tool = AnnotationKind.ink,
+    this.tool = AnnotationTool.pen,
     this.color = '#fcd34d',
     this.stylusOnly = false,
   });
 
   final bool editing;
-  final AnnotationKind tool;
+  final AnnotationTool tool;
   final String color;
   final bool stylusOnly;
 
   AnnotationSettings copyWith({
     bool? editing,
-    AnnotationKind? tool,
+    AnnotationTool? tool,
     String? color,
     bool? stylusOnly,
   }) => AnnotationSettings(
@@ -47,6 +50,47 @@ typedef AnnotationCommit = void Function(
   List<OffsetD> points,
 );
 
+/// 橡皮擦扫过一批标注后上报：按标注 id 整条删除（笔画 / 高亮都适用）。
+typedef AnnotationErase = void Function(int page, List<String> annotationIds);
+
+/// 橡皮擦的命中半径（逻辑像素）：光标扫过这个范围就算擦到。
+const eraserHitRadius = 12.0;
+
+/// 判断一条标注是否被橡皮擦路径擦到。
+///
+/// ink 看笔画点是否落在橡皮半径内；highlight 看橡皮中心是否落在矩形（外扩
+/// 半径的一半）里。坐标先乘回页面尺寸再按像素距离算，横竖页都准确。
+bool annotationHitByEraser(
+  Annotation annotation,
+  Offset eraserPoint,
+  Size size,
+  double radius,
+) {
+  bool near(OffsetD point) {
+    final dx = point.x * size.width - eraserPoint.dx;
+    final dy = point.y * size.height - eraserPoint.dy;
+    return dx * dx + dy * dy <= radius * radius;
+  }
+
+  switch (annotation.kind) {
+    case AnnotationKind.ink:
+      return annotation.points.any(near);
+    case AnnotationKind.highlight:
+      for (final rect in annotation.rects) {
+        final hit = Rect.fromLTWH(
+          rect.x * size.width - radius / 2,
+          rect.y * size.height - radius / 2,
+          rect.w * size.width + radius,
+          rect.h * size.height + radius,
+        );
+        if (hit.contains(eraserPoint)) return true;
+      }
+      return false;
+    case AnnotationKind.note:
+      return false;
+  }
+}
+
 /// 叠在 PDF 页面或图片上的一层：显示已有标注，标注模式下直接在上面写。
 ///
 /// 平板默认只认手写笔，手指留给翻页和缩放；笔的指针会立刻在手势竞技场里
@@ -58,6 +102,7 @@ class AnnotationSurface extends StatefulWidget {
     required this.page,
     required this.settings,
     required this.onCommit,
+    this.onErase,
   });
 
   /// 整份材料的标注（含各页），内部只看 [page] 这一页。
@@ -66,6 +111,7 @@ class AnnotationSurface extends StatefulWidget {
   final int page;
   final ValueListenable<AnnotationSettings> settings;
   final AnnotationCommit onCommit;
+  final AnnotationErase? onErase;
 
   @override
   State<AnnotationSurface> createState() => _AnnotationSurfaceState();
@@ -79,6 +125,9 @@ class _AnnotationSurfaceState extends State<AnnotationSurface> {
   Offset? _cursor;
   final List<OffsetD> _stroke = [];
   Size _size = Size.zero;
+
+  /// 橡皮擦扫到、还没松手的标注 id；画出来变淡，松手才真正提交删除。
+  final Set<String> _erasingIds = <String>{};
 
   @override
   void initState() {
@@ -113,22 +162,26 @@ class _AnnotationSurfaceState extends State<AnnotationSurface> {
     _start = null;
     _cursor = null;
     _stroke.clear();
+    _erasingIds.clear();
   }
 
   void _onDown(Offset local, Size size) {
     setState(() {
       _start = local;
       _cursor = local;
-      _stroke
-        ..clear()
-        ..add(_normalize(local, size));
+      if (widget.settings.value.tool == AnnotationTool.pen) {
+        _stroke
+          ..clear()
+          ..add(_normalize(local, size));
+      }
     });
   }
 
   void _onMove(Offset local, Size size) {
     if (_start == null) return;
     _cursor = local;
-    if (widget.settings.value.tool == AnnotationKind.ink) {
+    final tool = widget.settings.value.tool;
+    if (tool == AnnotationTool.pen) {
       final point = _normalize(local, size);
       // 相邻两点太近就不记，省得线条里塞满重复点。
       final last = _stroke.isEmpty ? null : _stroke.last;
@@ -138,20 +191,46 @@ class _AnnotationSurfaceState extends State<AnnotationSurface> {
         return;
       }
       _stroke.add(point);
+    } else if (tool == AnnotationTool.eraser) {
+      _collectErased(local, size);
     }
     _repaint.value++;
+  }
+
+  /// 橡皮扫过的位置落在哪条标注上就先标记哪条；松手才统一提交。
+  void _collectErased(Offset local, Size size) {
+    final onPage = widget.annotations.value
+        .where(
+          (annotation) =>
+              !annotation.deleted && annotation.page == widget.page,
+        )
+        .toList(growable: false);
+    for (final annotation in onPage) {
+      if (_erasingIds.contains(annotation.id)) continue;
+      if (annotationHitByEraser(annotation, local, size, eraserHitRadius)) {
+        _erasingIds.add(annotation.id);
+      }
+    }
   }
 
   void _onUp(Size size) {
     final start = _start;
     final end = _cursor;
+    final tool = widget.settings.value.tool;
+    if (tool == AnnotationTool.eraser) {
+      final ids = _erasingIds.toList(growable: false);
+      _clearDraft();
+      if (ids.isNotEmpty) widget.onErase?.call(widget.page, ids);
+      return;
+    }
+
     // 先留一份点，再清草稿，否则这一笔会被自己清空。
     final points = List<OffsetD>.from(_stroke);
     _clearDraft();
     if (start == null || end == null) return;
 
     final settings = widget.settings.value;
-    if (settings.tool == AnnotationKind.highlight) {
+    if (settings.tool == AnnotationTool.highlighter) {
       final rect = Rect.fromPoints(start, end);
       if (rect.width >= 6 && rect.height >= 6) {
         widget.onCommit(widget.page, AnnotationKind.highlight, settings.color, [
@@ -216,6 +295,10 @@ class _AnnotationSurfaceState extends State<AnnotationSurface> {
                       draftEnd: _cursor,
                       tool: settings.tool,
                       color: settings.color,
+                      erasingIds: _erasingIds,
+                      eraserPos: settings.tool == AnnotationTool.eraser
+                          ? _cursor
+                          : null,
                       repaint: _repaint,
                     ),
                   ),
@@ -226,7 +309,11 @@ class _AnnotationSurfaceState extends State<AnnotationSurface> {
 
             return RawGestureDetector(
               key: const Key('annotation-surface'),
-              behavior: HitTestBehavior.opaque,
+              // translucent + painter.hitTest=false 的组合是关键：覆盖层不
+              // 「认领」命中，同一个 Stack 里下面的翻页/缩放 InteractiveViewer
+              // 就能同时收到指针；两边的手势识别器进同一个竞技场，落笔时
+              // 我们立刻认下赢过滚动，不落笔时让给阅读器翻页缩放。
+              behavior: HitTestBehavior.translucent,
               gestures: _gestures(),
               child: content,
             );
@@ -270,9 +357,10 @@ class _AnnotationSurfaceState extends State<AnnotationSurface> {
   };
 }
 
-/// 按指针类型决定要不要画：平板模式只认手写笔，手指留给翻页和缩放。
+/// 按指针类型决定要不要画：手写笔随时落笔，手指是否画画看「仅手写笔」开关。
 ///
-/// 认下来的指针会立刻在竞技场里取胜，阅读器的滚动/缩放手势就抢不走它。
+/// 认下来的指针会立刻在竞技场里取胜，阅读器的滚动/缩放手势就抢不走它；
+/// 不认的指针（比如仅手写笔模式下的手指）放行给阅读器翻页缩放。
 class _StrokeGestureRecognizer extends OneSequenceGestureRecognizer {
   bool Function(PointerDeviceKind kind)? accepts;
   ValueChanged<Offset>? onStart;
@@ -280,20 +368,81 @@ class _StrokeGestureRecognizer extends OneSequenceGestureRecognizer {
   VoidCallback? onEnd;
   VoidCallback? onCancel;
 
+  /// 已认下、正在画的一笔。手写笔立即认下；手指要等第一下移动再认，
+  /// 给双指捏合/翻页留出机会。
   int? _pointer;
+
+  /// 还没认下的手指指针。
+  int? _pending;
+
+  /// 待定手指的落点：认下时用它当笔画起点，比第一帧移动位置更准。
+  Offset? _pendingStart;
+
+  bool _isStylus(PointerDeviceKind kind) =>
+      kind == PointerDeviceKind.stylus || kind == PointerDeviceKind.invertedStylus;
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
     final accept = accepts;
-    if (_pointer != null || accept == null || !accept(event.kind)) return;
-    _pointer = event.pointer;
+    if (accept == null || !accept(event.kind)) return;
+    if (_isStylus(event.kind)) {
+      _dropPending();
+      if (_pointer != null) {
+        // 手指正画着、手写笔落下：把手指那笔当误触取消，改用笔。
+        stopTrackingPointer(_pointer!);
+        _pointer = null;
+        onCancel?.call();
+      }
+      _pointer = event.pointer;
+      startTrackingPointer(event.pointer, event.transform);
+      resolve(GestureDisposition.accepted);
+      onStart?.call(event.localPosition);
+      return;
+    }
+    if (_pointer != null) {
+      // 已经在用手指画，第二个触点多半是手掌：取消草稿，防留下一道歪线。
+      stopTrackingPointer(_pointer!);
+      _pointer = null;
+      onCancel?.call();
+      return;
+    }
+    if (_pending != null) {
+      // 第二根手指落下：双指缩放/翻页，放弃绘画，两个触点都让给阅读器。
+      _dropPending();
+      return;
+    }
+    _pending = event.pointer;
+    _pendingStart = event.localPosition;
     startTrackingPointer(event.pointer, event.transform);
-    resolve(GestureDisposition.accepted);
-    onStart?.call(event.localPosition);
+  }
+
+  void _dropPending() {
+    final pending = _pending;
+    if (pending == null) return;
+    stopTrackingPointer(pending);
+    _pending = null;
+    _pendingStart = null;
   }
 
   @override
   void handleEvent(PointerEvent event) {
+    if (event.pointer == _pending) {
+      if (event is PointerMoveEvent) {
+        // 手指真的在写：认下这支笔，阅读器的平移手势抢不过我们。
+        _pointer = _pending;
+        _pending = null;
+        resolve(GestureDisposition.accepted);
+        onStart?.call(_pendingStart ?? event.localPosition);
+        _pendingStart = null;
+        onMove?.call(event.localPosition);
+        return;
+      }
+      if (event is PointerUpEvent || event is PointerCancelEvent) {
+        // 点一下就抬手：交给阅读器处理（翻页区的点击），不留下墨点。
+        _dropPending();
+      }
+      return;
+    }
     if (event.pointer != _pointer) return;
     if (event is PointerMoveEvent) {
       onMove?.call(event.localPosition);
@@ -314,6 +463,11 @@ class _StrokeGestureRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void rejectGesture(int pointer) {
+    if (pointer == _pending) {
+      _pending = null;
+      _pendingStart = null;
+      return;
+    }
     if (pointer != _pointer) return;
     _pointer = null;
     onCancel?.call();
@@ -335,6 +489,8 @@ class AnnotationPainter extends CustomPainter {
     required this.draftEnd,
     required this.tool,
     required this.color,
+    this.erasingIds = const {},
+    this.eraserPos,
     super.repaint,
   });
 
@@ -342,26 +498,54 @@ class AnnotationPainter extends CustomPainter {
   final List<OffsetD> stroke;
   final Offset? draftStart;
   final Offset? draftEnd;
-  final AnnotationKind tool;
+  final AnnotationTool tool;
   final String color;
+
+  /// 被橡皮扫到、还没松手的标注：先变淡提示，松手才真的消失。
+  final Set<String> erasingIds;
+  final Offset? eraserPos;
 
   @override
   void paint(Canvas canvas, Size size) {
     for (final annotation in annotations) {
-      paintAnnotation(canvas, size, annotation);
+      // 正在擦的先画淡一档，让“会删掉哪些”一目了然。
+      paintAnnotation(
+        canvas,
+        size,
+        annotation,
+        alpha: erasingIds.contains(annotation.id) ? 0.25 : 1.0,
+      );
     }
 
     final start = draftStart;
     final end = draftEnd;
-    if (tool == AnnotationKind.highlight && start != null && end != null) {
+    if (tool == AnnotationTool.highlighter && start != null && end != null) {
       final rect = Rect.fromPoints(start, end);
       canvas.drawRRect(
         RRect.fromRectAndRadius(rect, const Radius.circular(3)),
         Paint()..color = annotationColor(color).withValues(alpha: 0.35),
       );
     }
-    if (tool == AnnotationKind.ink && stroke.length >= 2) {
+    if (tool == AnnotationTool.pen && stroke.length >= 2) {
       paintStroke(canvas, size, stroke, color);
+    }
+    final cursor = eraserPos;
+    if (tool == AnnotationTool.eraser && cursor != null) {
+      canvas.drawCircle(
+        cursor,
+        eraserHitRadius,
+        Paint()
+          ..color = annotationColor(color).withValues(alpha: 0.18)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        cursor,
+        eraserHitRadius,
+        Paint()
+          ..color = annotationColor(color)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
     }
   }
 
@@ -372,12 +556,27 @@ class AnnotationPainter extends CustomPainter {
       old.color != color ||
       old.tool != tool ||
       old.draftStart != draftStart ||
-      old.draftEnd != draftEnd;
+      old.draftEnd != draftEnd ||
+      old.eraserPos != eraserPos ||
+      !setEquals(old.erasingIds, erasingIds);
+
+  /// 页面本身不是可点内容：命中测试返回 false，让点击/手势穿透到下面的
+  /// 阅读器（翻页、缩放、选中文本都照常）；标注层的识别器靠 translucent
+  /// 仍然进入手势竞技场，落笔时再赢过滚动缩放。
+  @override
+  bool hitTest(Offset position) => false;
 }
 
-/// 把一条标注画到 [size] 大小的页面上。
-void paintAnnotation(Canvas canvas, Size size, Annotation annotation) {
-  final color = annotationColor(annotation.color);
+/// 把一条标注画到 [size] 大小的页面上；[alpha] 用于橡皮擦的“将要删除”预览。
+void paintAnnotation(
+  Canvas canvas,
+  Size size,
+  Annotation annotation, {
+  double alpha = 1.0,
+}) {
+  final base = annotationColor(annotation.color);
+  final color =
+      alpha >= 1 ? base : Color.lerp(base, Colors.transparent, 1 - alpha)!;
   switch (annotation.kind) {
     case AnnotationKind.highlight:
       final paint = Paint()..color = color.withValues(alpha: 0.35);

@@ -40,6 +40,8 @@ enum JixuGlyph {
   stack,
   brokenPage,
   bookmark,
+  eraser,
+  pageJump,
   saving,
 }
 
@@ -672,6 +674,43 @@ class _JixuGlyphPainter extends CustomPainter {
             ..lineTo(5.4, 5.8)
             ..quadraticBezierTo(5.4, 4.4, 6.8, 4.4)
             ..close(),
+          s,
+        );
+      case JixuGlyph.eraser:
+        // 斜置的橡皮块 + 底部擦痕。
+        canvas.drawPath(
+          Path()
+            ..moveTo(9.0, 4.8)
+            ..lineTo(19.2, 15.0)
+            ..lineTo(15.2, 19.0)
+            ..lineTo(5.0, 8.8)
+            ..close(),
+          s,
+        );
+        canvas.drawLine(
+          const Offset(4.2, 21.6),
+          const Offset(13.4, 21.6),
+          Paint()
+            ..color = accent ?? color.withValues(alpha: 0.55)
+            ..strokeWidth = strokeWidth * 0.9
+            ..strokeCap = StrokeCap.round
+            ..isAntiAlias = true,
+        );
+      case JixuGlyph.pageJump:
+        // 页面 + 指向页内的箭头。
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(4.4, 4.0, 15.2, 16.0),
+            const Radius.circular(2.4),
+          ),
+          s,
+        );
+        canvas.drawLine(const Offset(8.0, 12.0), const Offset(14.6, 12.0), s);
+        canvas.drawPath(
+          Path()
+            ..moveTo(11.8, 9.2)
+            ..lineTo(14.6, 12.0)
+            ..lineTo(11.8, 14.8),
           s,
         );
       case JixuGlyph.saving:

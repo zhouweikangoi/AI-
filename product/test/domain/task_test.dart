@@ -459,4 +459,43 @@ void main() {
       expect(restored.source, 'record');
     });
   });
+
+  group('纸质页码对齐', () {
+    test('未对齐（offset 0）时不做换算', () {
+      expect(physicalPageOf(3, 0), isNull);
+      expect(pdfPageFromPhysical(3, 0), isNull);
+    });
+
+    test('对齐后 PDF 页与纸质页互算', () {
+      // PDF 第 12 页是纸质第 1 页 → offset = 11。
+      expect(physicalPageOf(12, 11), 1);
+      expect(physicalPageOf(13, 11), 2);
+      expect(pdfPageFromPhysical(1, 11), 12);
+      // 目录、封面落在正文之前：不显示纸质页码。
+      expect(physicalPageOf(11, 11), isNull);
+    });
+
+    test('pageOffset 参与序列化，0 时不写进 JSON', () {
+      final material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.pdf,
+        name: '教材.pdf',
+        pageOffset: 11,
+      );
+      expect(material.toJson()['pageOffset'], 11);
+      expect(StudyMaterial.fromJson(material.toJson()).pageOffset, 11);
+
+      const plain = StudyMaterial(
+        id: 'm2',
+        kind: MaterialKind.pdf,
+        name: '讲义.pdf',
+      );
+      expect(plain.toJson().containsKey('pageOffset'), isFalse);
+      expect(StudyMaterial.fromJson(plain.toJson()).pageOffset, 0);
+
+      // copyWith 可以对齐也可以清掉。
+      expect(plain.copyWith(pageOffset: 5).pageOffset, 5);
+      expect(plain.copyWith(pageOffset: 5).copyWith(pageOffset: 0).pageOffset, 0);
+    });
+  });
 }

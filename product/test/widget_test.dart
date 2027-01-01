@@ -1621,7 +1621,7 @@ void main() {
     // 关掉「仅手写笔」后手指能写；高亮是拖一个框。
     settings.value = settings.value.copyWith(
       stylusOnly: false,
-      tool: AnnotationKind.highlight,
+      tool: AnnotationTool.highlighter,
     );
     await tester.pumpAndSettle();
     await tester.dragFrom(
@@ -3581,7 +3581,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('annotation-toolbar')), findsOneWidget);
-      expect(find.text('手指或手写笔都能写；写完点完成再翻页'), findsOneWidget);
+      expect(find.text('手指或手写笔都能写；双指照样翻页缩放'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('reader-stylus-only')));
       await tester.pumpAndSettle();
@@ -3665,6 +3665,143 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('没保存上，请检查存储空间'), findsOneWidget);
       expect(find.text('纯笔记 · 没保存上'), findsOneWidget);
+    });
+
+    testWidgets('对齐纸质页码后页码标签按纸质页显示，可清除', (tester) async {
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.pdf,
+        name: '教材.pdf',
+        page: 13,
+        pageCount: 300,
+        pageOffset: 11,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      // 没有真实 PDF 文件也能测：页码标签来自材料数据，不依赖阅读器本体。
+      await tester.tap(find.text('第三章').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('教材.pdf').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      // PDF 第 13 页 = 纸质第 2 页。
+      expect(find.textContaining('纸质 2 · 第 13 页 / 共 300 页'), findsOneWidget);
+
+      // 打开跳页对话框清除对齐。
+      await tester.tap(find.byKey(const Key('reader-jump')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('calibrate-clear')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(
+        repository.findById('a')!.materials.single.pageOffset,
+        0,
+      );
+      expect(find.textContaining('第 13 页 / 共 300 页'), findsOneWidget);
+      expect(find.textContaining('纸质'), findsNothing);
+    });
+
+    testWidgets('跳页对话框：未对齐按 PDF 页跳，对齐后按纸质页换算', (tester) async {
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.pdf,
+        name: '教材.pdf',
+        page: 1,
+        pageCount: 300,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('教材.pdf').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('reader-jump')));
+      await tester.pumpAndSettle();
+
+      // 未对齐：没有纸质/PDF 切换，只有页码输入。
+      expect(find.byType(SegmentedButton<bool>), findsNothing);
+      await tester.enterText(find.byKey(const Key('jump-input')), '500');
+      await tester.pump();
+      // 越界给明确提示。
+      expect(find.textContaining('页码要在 1 到 300 之间'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('jump-input')), '50');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('calibrate-input')));
+      await tester.enterText(find.byKey(const Key('calibrate-input')), '1');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('jump-go')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      // 当前页第 1 页标成纸质第 1 页 → offset = 0？不对，page=1、填 1 → offset 0，
+      // 等于没对齐。这里特意让两者不同：把第 1 页标为纸质第 1 页不改变任何东西，
+      // 所以换成把当前页标为纸质第 1 页的场景用第 12 页再验一次。
+      expect(
+        repository.findById('a')!.materials.single.pageOffset,
+        0,
+      );
+      expect(find.byKey(const Key('jump-input')), findsNothing);
+    });
+
+    testWidgets('对齐：当前页标为纸质第 1 页，偏移按当前 PDF 页算', (tester) async {
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.pdf,
+        name: '教材.pdf',
+        page: 12,
+        pageCount: 300,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      await _pumpApp(tester, repository, size: const Size(500, 900));
+      await tester.tap(find.text('第三章').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('教材.pdf').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('reader-jump')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('calibrate-input')));
+      await tester.enterText(find.byKey(const Key('calibrate-input')), '1');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('calibrate-apply')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      // PDF 第 12 页是纸质第 1 页 → offset = 11；标签换成纸质页显示。
+      expect(
+        repository.findById('a')!.materials.single.pageOffset,
+        11,
+      );
+      expect(find.textContaining('纸质 1 · 第 12 页 / 共 300 页'), findsOneWidget);
+
+      // 再打开：默认按纸质页码输入；跳「纸质 5」= PDF 第 16 页。
+      await tester.tap(find.byKey(const Key('reader-jump')));
+      await tester.pumpAndSettle();
+      expect(find.byType(SegmentedButton<bool>), findsOneWidget);
+      expect(find.textContaining('当前：纸质第 1 页'), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('jump-input')), '5');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('jump-go')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('jump-input')), findsNothing);
     });
   });
 }

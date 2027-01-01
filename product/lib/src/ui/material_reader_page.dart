@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -77,7 +78,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
 
   /// 直接画在页面上：平时只读，打开标注模式才吃手势。
   bool _annotating = false;
-  AnnotationKind _annotTool = AnnotationKind.ink;
+  AnnotationTool _annotTool = AnnotationTool.pen;
   String _annotColor = annotationColors.first;
   bool _stylusOnly = false;
   bool _stylusModeChosen = false;
@@ -87,11 +88,15 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
     const AnnotationSettings(),
   );
 
-  /// 这次进来画的标注 id，撤销只撤自己刚画的。
-  final List<String> _sessionAnnotations = [];
+  /// 这次进来做的标注操作，撤销只撤自己刚做的：
+  /// `String` = 新画的标注 id（撤销=删除），`List<String>` = 擦掉的标注 id（撤销=恢复）。
+  final List<Object> _undoActions = [];
 
   /// 底栏「撤销」的可用状态；单独用通知，落一笔不必重建整个阅读器。
   final ValueNotifier<bool> _canUndo = ValueNotifier(false);
+
+  /// 翻页跳转用的控制器；阅读器重建（如读满 30 页原地重开）也保持不变。
+  final PdfViewerController _pdfController = PdfViewerController();
 
   MaterialAudioPlayer? _player;
   final _audioSubs = <StreamSubscription<void>>[];
@@ -151,7 +156,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
     );
   }
 
-  void _setTool(AnnotationKind tool) {
+  void _setTool(AnnotationTool tool) {
     setState(() => _annotTool = tool);
     _annotationSettings.value = _annotationSettings.value.copyWith(tool: tool);
   }
@@ -182,6 +187,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
     _annotations.dispose();
     _annotationSettings.dispose();
     _canUndo.dispose();
+    // PdfViewerController 没有 dispose，它只是个轻量的通知器。
     _position.dispose();
     _duration.dispose();
     _playing.dispose();
@@ -401,15 +407,62 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
     );
   }
 
+  int get _pageOffset => _material?.pageOffset ?? 0;
+
   void _updatePageLabel(int page, int? pageCount) {
-    final location = pageCount == null
+    final physical = physicalPageOf(page, _pageOffset);
+    final base = pageCount == null
         ? '第 $page 页'
         : '第 $page 页 / 共 $pageCount 页';
+    final location = physical == null
+        ? base
+        : '纸质 $physical · $base';
     final material = _material;
     final count = material == null
         ? 0
         : _annotations.value.where((a) => a.page == page).length;
     _pageLabel.value = count == 0 ? location : '$location · $count 条批注';
+  }
+
+  /// 顶栏「跳转」：直达某页；扫描版教材可先把当前页对齐到纸质页码，
+  /// 之后页码、跳转都按纸质页算，目录/封面这些不计页数的部分自动被忽略。
+  Future<void> _showJumpDialog() async {
+    final material = _material;
+    if (material == null || material.kind != MaterialKind.pdf) return;
+    final result = await showDialog<_JumpResult>(
+      context: context,
+      builder: (_) => _JumpDialog(
+        currentPage: _currentPage,
+        pageCount: material.pageCount ?? 1,
+        offset: _pageOffset,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    if (result.clearOffset || result.calibratedPhysicalPage != null) {
+      final physical = result.calibratedPhysicalPage;
+      final newOffset = physical == null ? 0 : _currentPage - physical;
+      await _write((latest) {
+        final current = latest.materialById(material.id);
+        if (current == null || current.pageOffset == newOffset) return latest;
+        return latest.withMaterial(
+          current.copyWith(pageOffset: newOffset),
+          now: DateTime.now().toUtc(),
+        );
+      });
+      if (!mounted) return;
+      _updatePageLabel(_currentPage, _material?.pageCount);
+    }
+
+    final target = result.jumpPage;
+    if (target != null) {
+      try {
+        await _pdfController.goToPage(pageNumber: target);
+        _onPageChanged(target);
+      } catch (_) {
+        _showSnack('这一页跳不过去');
+      }
+    }
   }
 
   void _onPageChanged(int page) {
@@ -583,7 +636,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
     _showSnack('批注已记下');
   }
 
-  /// 页面上画完一笔就落盘，撤销只回退这次进来画的。
+  /// 页面上画完一笔就落盘，撤销只回退这次进来做的操作。
   Future<void> _commitStroke(
     int page,
     AnnotationKind kind,
@@ -605,7 +658,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
       createdAt: now,
       updatedAt: now,
     );
-    _sessionAnnotations.add(annotation.id);
+    _undoActions.add(annotation.id);
     // 底栏的「撤销」要跟着可用起来；画面本身靠标注通知刷新。
     _canUndo.value = true;
     await _write(
@@ -620,22 +673,49 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
     }
   }
 
-  Future<void> _undoStroke() async {
-    if (_sessionAnnotations.isEmpty) return;
-    final id = _sessionAnnotations.removeLast();
-    _canUndo.value = _sessionAnnotations.isNotEmpty;
+  /// 橡皮擦扫掉一批标注（整条删除，用墓碑标记）。一次手势一个撤销步骤。
+  Future<void> _eraseAnnotations(int page, List<String> ids) async {
+    if (ids.isEmpty) return;
     final now = DateTime.now().toUtc();
+    _undoActions.add(List<String>.unmodifiable(ids));
+    _canUndo.value = true;
     await _write(
       (latest) => latest.copyWith(
         annotations: [
           for (final annotation in latest.annotations)
-            annotation.id == id
+            ids.contains(annotation.id)
                 ? annotation.copyWith(deleted: true, updatedAt: now)
                 : annotation,
         ],
         updatedAt: now,
       ),
     );
+    if (!mounted) return;
+    if (_material?.kind == MaterialKind.pdf) {
+      _updatePageLabel(_currentPage, _material?.pageCount);
+    }
+  }
+
+  Future<void> _undoLast() async {
+    if (_undoActions.isEmpty) return;
+    final action = _undoActions.removeLast();
+    _canUndo.value = _undoActions.isNotEmpty;
+    final now = DateTime.now().toUtc();
+    await _write((latest) {
+      // String：撤销一次新画 → 删掉它；List：撤销一次擦除 → 恢复这批标注。
+      return latest.copyWith(
+        annotations: [
+          for (final annotation in latest.annotations)
+            if (action is String && annotation.id == action)
+              annotation.copyWith(deleted: true, updatedAt: now)
+            else if (action is List<String> && action.contains(annotation.id))
+              annotation.copyWith(deleted: false, updatedAt: now)
+            else
+              annotation,
+        ],
+        updatedAt: now,
+      );
+    });
     if (!mounted) return;
     if (_material?.kind == MaterialKind.pdf) {
       _updatePageLabel(_currentPage, _material?.pageCount);
@@ -785,6 +865,17 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
           ],
         ),
         actions: [
+          if (material?.kind == MaterialKind.pdf)
+            IconButton(
+              key: const Key('reader-jump'),
+              onPressed: _showJumpDialog,
+              icon: JixuIcon(
+                JixuGlyph.pageJump,
+                size: 22,
+                color: scheme.onSurfaceVariant,
+              ),
+              tooltip: '跳转到某一页 / 对齐纸质页码',
+            ),
           if (_canAnnotate)
             IconButton(
               key: const Key('reader-add-annotation'),
@@ -846,7 +937,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
                   onTool: _setTool,
                   onColor: _setAnnotationColor,
                   onStylusOnly: _setStylusOnly,
-                  onUndo: _undoStroke,
+                  onUndo: _undoLast,
                   onDone: () => _setAnnotating(false),
                 ),
               )
@@ -916,7 +1007,9 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
           annotations: _annotations,
           settings: _annotationSettings,
           onCommit: _commitStroke,
+          onErase: _eraseAnnotations,
           onPageChanged: _onPageChanged,
+          controller: _pdfController,
         );
       case MaterialKind.image:
         final file = _file;
@@ -931,6 +1024,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
           annotations: _annotations,
           settings: _annotationSettings,
           onCommit: _commitStroke,
+          onErase: _eraseAnnotations,
         );
     }
   }
@@ -1075,6 +1169,8 @@ class _PdfBody extends StatefulWidget {
     required this.settings,
     required this.onCommit,
     required this.onPageChanged,
+    this.onErase,
+    this.controller,
   });
 
   final File file;
@@ -1082,7 +1178,11 @@ class _PdfBody extends StatefulWidget {
   final ValueListenable<List<Annotation>> annotations;
   final ValueListenable<AnnotationSettings> settings;
   final AnnotationCommit onCommit;
+  final AnnotationErase? onErase;
   final ValueChanged<int> onPageChanged;
+
+  /// 由阅读器页持有：顶栏「跳转」要通过它直达某页；阅读器重建时不变。
+  final PdfViewerController? controller;
 
   @override
   State<_PdfBody> createState() => _PdfBodyState();
@@ -1192,6 +1292,7 @@ class _PdfBodyState extends State<_PdfBody> {
     return PdfViewer(
       documentRef,
       key: ValueKey('pdf-${widget.file.path}-$_generation'),
+      controller: widget.controller,
       initialPageNumber: _startPage,
       params: PdfViewerParams(
         backgroundColor: scheme.surfaceContainerHigh,
@@ -1219,6 +1320,7 @@ class _PdfBodyState extends State<_PdfBody> {
               page: page.pageNumber,
               settings: widget.settings,
               onCommit: widget.onCommit,
+              onErase: widget.onErase,
             ),
           ),
         ],
@@ -1240,12 +1342,14 @@ class _ImageBody extends StatefulWidget {
     required this.annotations,
     required this.settings,
     required this.onCommit,
+    this.onErase,
   });
 
   final File file;
   final ValueListenable<List<Annotation>> annotations;
   final ValueListenable<AnnotationSettings> settings;
   final AnnotationCommit onCommit;
+  final AnnotationErase? onErase;
 
   @override
   State<_ImageBody> createState() => _ImageBodyState();
@@ -1349,6 +1453,7 @@ class _ImageBodyState extends State<_ImageBody> {
                         page: 1,
                         settings: widget.settings,
                         onCommit: widget.onCommit,
+                        onErase: widget.onErase,
                       ),
                     ],
                   ),
@@ -1694,11 +1799,11 @@ class _AnnotationToolbar extends StatelessWidget {
     required this.onDone,
   });
 
-  final AnnotationKind tool;
+  final AnnotationTool tool;
   final String color;
   final bool stylusOnly;
   final bool canUndo;
-  final ValueChanged<AnnotationKind> onTool;
+  final ValueChanged<AnnotationTool> onTool;
   final ValueChanged<String> onColor;
   final ValueChanged<bool> onStylusOnly;
   final VoidCallback onUndo;
@@ -1733,13 +1838,13 @@ class _AnnotationToolbar extends StatelessWidget {
                     avatar: JixuIcon(
                       JixuGlyph.pen,
                       size: 16,
-                      color: tool == AnnotationKind.ink
+                      color: tool == AnnotationTool.pen
                           ? scheme.onSecondaryContainer
                           : scheme.onSurfaceVariant,
                       strokeWidth: 2.0,
                     ),
-                    selected: tool == AnnotationKind.ink,
-                    onSelected: (_) => onTool(AnnotationKind.ink),
+                    selected: tool == AnnotationTool.pen,
+                    onSelected: (_) => onTool(AnnotationTool.pen),
                   ),
                   ChoiceChip(
                     key: const Key('reader-tool-highlight'),
@@ -1747,13 +1852,27 @@ class _AnnotationToolbar extends StatelessWidget {
                     avatar: JixuIcon(
                       JixuGlyph.highlighter,
                       size: 16,
-                      color: tool == AnnotationKind.highlight
+                      color: tool == AnnotationTool.highlighter
                           ? scheme.onSecondaryContainer
                           : scheme.onSurfaceVariant,
                       strokeWidth: 2.0,
                     ),
-                    selected: tool == AnnotationKind.highlight,
-                    onSelected: (_) => onTool(AnnotationKind.highlight),
+                    selected: tool == AnnotationTool.highlighter,
+                    onSelected: (_) => onTool(AnnotationTool.highlighter),
+                  ),
+                  ChoiceChip(
+                    key: const Key('reader-tool-eraser'),
+                    label: const Text('橡皮擦'),
+                    avatar: JixuIcon(
+                      JixuGlyph.eraser,
+                      size: 16,
+                      color: tool == AnnotationTool.eraser
+                          ? scheme.onSecondaryContainer
+                          : scheme.onSurfaceVariant,
+                      strokeWidth: 2.0,
+                    ),
+                    selected: tool == AnnotationTool.eraser,
+                    onSelected: (_) => onTool(AnnotationTool.eraser),
                   ),
                   for (final item in annotationColors)
                     InkResponse(
@@ -1839,7 +1958,7 @@ class _AnnotationToolbar extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      stylusOnly ? '手写笔书写，手指翻页缩放' : '手指或手写笔都能写；写完点完成再翻页',
+                      stylusOnly ? '手写笔书写，手指翻页缩放' : '手指或手写笔都能写；双指照样翻页缩放',
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -1851,6 +1970,215 @@ class _AnnotationToolbar extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 「跳转」对话框的返回值：跳去哪一页 + 是否顺带调整纸质页码对齐。
+class _JumpResult {
+  const _JumpResult({this.jumpPage, this.calibratedPhysicalPage, this.clearOffset = false});
+
+  /// 要跳到的 PDF 页码（已换算好）；null 表示不跳。
+  final int? jumpPage;
+
+  /// 把当前页标为纸质第几页；null 表示不动对齐。
+  final int? calibratedPhysicalPage;
+
+  /// 清除纸质页码对齐。
+  final bool clearOffset;
+}
+
+/// 跳页对话框：直达某页，扫描版教材可把当前页对齐到纸质页码。
+class _JumpDialog extends StatefulWidget {
+  const _JumpDialog({
+    required this.currentPage,
+    required this.pageCount,
+    required this.offset,
+  });
+
+  final int currentPage;
+  final int pageCount;
+  final int offset;
+
+  @override
+  State<_JumpDialog> createState() => _JumpDialogState();
+}
+
+class _JumpDialogState extends State<_JumpDialog> {
+  late final TextEditingController _jump = TextEditingController();
+  late final TextEditingController _calibrate = TextEditingController();
+
+  /// 输入按哪种页码解释：对齐后默认按纸质页码，未对齐只有 PDF 页码。
+  late bool _physical = widget.offset != 0;
+
+  int? _parse(String text) {
+    final value = int.tryParse(text.trim());
+    if (value == null || value <= 0) return null;
+    return value;
+  }
+
+  String? _jumpError() {
+    final value = _parse(_jump.text);
+    if (value == null) return null;
+    final offset = widget.offset;
+    final target = _physical ? value + offset : value;
+    if (target < 1 || target > widget.pageCount) {
+      return _physical
+          ? '纸质第 $value 页不在这本书里（正文共 ${widget.pageCount - offset} 页）'
+          : '页码要在 1 到 ${widget.pageCount} 之间';
+    }
+    return null;
+  }
+
+  void _go() {
+    final error = _jumpError();
+    if (error != null) {
+      setState(() {});
+      return;
+    }
+    final value = _parse(_jump.text)!;
+    final target = _physical ? value + widget.offset : value;
+    final calibrateText = _parse(_calibrate.text);
+    Navigator.of(context).pop(
+      _JumpResult(
+        jumpPage: target,
+        calibratedPhysicalPage: calibrateText,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _jump.dispose();
+    _calibrate.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final offset = widget.offset;
+    final physical = physicalPageOf(widget.currentPage, offset);
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
+      title: Row(
+        children: [
+          JixuIcon(
+            JixuGlyph.pageJump,
+            size: 20,
+            color: theme.colorScheme.primary,
+            strokeWidth: 2.0,
+          ),
+          const SizedBox(width: 8),
+          const Expanded(child: Text('跳转到某一页')),
+        ],
+      ),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              physical == null
+                  ? '当前在第 ${widget.currentPage} 页，共 ${widget.pageCount} 页'
+                  : '当前：纸质第 $physical 页（PDF 第 ${widget.currentPage} 页 / 共 ${widget.pageCount} 页）',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (offset != 0) ...[
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: true, label: Text('纸质页码')),
+                  ButtonSegment(value: false, label: Text('PDF 页码')),
+                ],
+                selected: {_physical},
+                onSelectionChanged: (selection) =>
+                    setState(() => _physical = selection.first),
+              ),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              key: const Key('jump-input'),
+              controller: _jump,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                labelText: offset != 0 && _physical
+                    ? '纸质页码（正文第 1 页 = PDF 第 ${offset + 1} 页）'
+                    : '页码（1 到 ${widget.pageCount}）',
+                errorText: _jumpError(),
+              ),
+              onSubmitted: (_) => _go(),
+              onChanged: (_) => setState(() {}),
+            ),
+            const Divider(height: 24),
+            Text(
+              '对齐纸质书页码：翻到纸质第 1 页（比如正文开头），'
+              '把它的纸质页码填在下面，之后页码显示和跳转都按纸质页算，'
+              '前面的目录、封面会被自动忽略。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('calibrate-input'),
+                    controller: _calibrate,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: InputDecoration(
+                      labelText: '当前页（第 ${widget.currentPage} 页）是纸质第…页',
+                      hintText: '例：1',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  key: const Key('calibrate-apply'),
+                  onPressed: () {
+                    final value = _parse(_calibrate.text);
+                    if (value == null) return;
+                    Navigator.of(context).pop(
+                      _JumpResult(calibratedPhysicalPage: value),
+                    );
+                  },
+                  child: const Text('对齐'),
+                ),
+              ],
+            ),
+            if (offset != 0)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  key: const Key('calibrate-clear'),
+                  onPressed: () =>
+                      Navigator.of(context).pop(const _JumpResult(clearOffset: true)),
+                  child: const Text('清除对齐'),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('jump-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('jump-go'),
+          onPressed: _go,
+          child: const Text('跳转'),
+        ),
+      ],
     );
   }
 }

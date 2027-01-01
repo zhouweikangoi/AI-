@@ -50,18 +50,18 @@ void main() {
     test('copyWith 只改指定字段', () {
       const base = AnnotationSettings();
       expect(base.editing, isFalse);
-      expect(base.tool, AnnotationKind.ink);
+      expect(base.tool, AnnotationTool.pen);
       expect(base.color, annotationColors.first);
       expect(base.stylusOnly, isFalse);
 
       final next = base.copyWith(
         editing: true,
-        tool: AnnotationKind.highlight,
+        tool: AnnotationTool.highlighter,
         color: '#60a5fa',
         stylusOnly: true,
       );
       expect(next.editing, isTrue);
-      expect(next.tool, AnnotationKind.highlight);
+      expect(next.tool, AnnotationTool.highlighter);
       expect(next.color, '#60a5fa');
       expect(next.stylusOnly, isTrue);
 
@@ -305,7 +305,7 @@ void main() {
         tester,
         initial: const AnnotationSettings(
           editing: true,
-          tool: AnnotationKind.highlight,
+          tool: AnnotationTool.highlighter,
           color: '#60a5fa',
         ),
       );
@@ -526,7 +526,7 @@ void main() {
           stroke: const [],
           draftStart: const Offset(10, 10),
           draftEnd: const Offset(60, 40),
-          tool: AnnotationKind.highlight,
+          tool: AnnotationTool.highlighter,
           color: '#fcd34d',
         ).paint(canvas, size),
       );
@@ -538,7 +538,7 @@ void main() {
           stroke: const [OffsetD(0.1, 0.5), OffsetD(0.9, 0.5)],
           draftStart: const Offset(10, 50),
           draftEnd: const Offset(90, 50),
-          tool: AnnotationKind.ink,
+          tool: AnnotationTool.pen,
           color: '#fcd34d',
         ).paint(canvas, size),
       );
@@ -551,7 +551,7 @@ void main() {
           stroke: const [OffsetD(0.5, 0.5)],
           draftStart: const Offset(50, 50),
           draftEnd: const Offset(50, 50),
-          tool: AnnotationKind.ink,
+          tool: AnnotationTool.pen,
           color: '#fcd34d',
         ).paint(canvas, size),
       );
@@ -564,7 +564,7 @@ void main() {
         stroke: const [],
         draftStart: null,
         draftEnd: null,
-        tool: AnnotationKind.ink,
+        tool: AnnotationTool.pen,
         color: '#fcd34d',
       );
       expect(base.shouldRepaint(base), isFalse);
@@ -574,7 +574,7 @@ void main() {
         List<OffsetD> stroke = const [],
         Offset? draftStart,
         Offset? draftEnd,
-        AnnotationKind tool = AnnotationKind.ink,
+        AnnotationTool tool = AnnotationTool.pen,
         String color = '#fcd34d',
       }) => AnnotationPainter(
         annotations: annotations,
@@ -596,10 +596,217 @@ void main() {
       );
       expect(base.shouldRepaint(variant(draftEnd: const Offset(2, 2))), isTrue);
       expect(
-        base.shouldRepaint(variant(tool: AnnotationKind.highlight)),
+        base.shouldRepaint(variant(tool: AnnotationTool.highlighter)),
         isTrue,
       );
       expect(base.shouldRepaint(variant(color: '#60a5fa')), isTrue);
+    });
+  });
+
+  group('AnnotationSurface 橡皮擦与手势放行', () {
+    Future<
+      ({
+        ValueNotifier<List<Annotation>> annotations,
+        ValueNotifier<AnnotationSettings> settings,
+        List<String> erased,
+      })
+    >
+    pumpEraserSurface(
+      WidgetTester tester, {
+      List<Annotation> seed = const [],
+      AnnotationSettings initial = const AnnotationSettings(editing: true),
+    }) async {
+      final annotations = ValueNotifier<List<Annotation>>(seed);
+      final settings = ValueNotifier(initial);
+      final erased = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                height: 300,
+                child: AnnotationSurface(
+                  annotations: annotations,
+                  page: 1,
+                  settings: settings,
+                  onCommit: (_, _, _, _, _) {},
+                  onErase: (_, ids) => erased.addAll(ids),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      return (annotations: annotations, settings: settings, erased: erased);
+    }
+
+    test('橡皮擦命中判断：笔画点按像素距离、高亮看外扩矩形、文字批注不擦', () {
+      const size = Size(400, 300);
+      final stroke = _annotation(
+        kind: AnnotationKind.ink,
+        points: const [OffsetD(0.5, 0.5), OffsetD(0.6, 0.6)],
+      );
+      // 0.5 × 400 = 200px：半径内算命中，超出半径算不中。
+      expect(
+        annotationHitByEraser(stroke, const Offset(200, 150), size, 12),
+        isTrue,
+      );
+      expect(
+        annotationHitByEraser(stroke, const Offset(180, 150), size, 12),
+        isFalse,
+      );
+      // y 是按页面高度算的：0.5 × 300 = 150px 之外的点擦不到。
+      expect(
+        annotationHitByEraser(stroke, const Offset(200, 200), size, 12),
+        isFalse,
+      );
+
+      final highlight = _annotation(
+        kind: AnnotationKind.highlight,
+        rects: const [RectD(0.4, 0.4, 0.2, 0.1)],
+      );
+      expect(
+        annotationHitByEraser(highlight, const Offset(160, 120), size, 12),
+        isTrue,
+      );
+      // 矩形附近但在外扩范围外：擦不到。
+      expect(
+        annotationHitByEraser(highlight, const Offset(150, 80), size, 12),
+        isFalse,
+      );
+
+      expect(
+        annotationHitByEraser(_annotation(), const Offset(200, 150), size, 12),
+        isFalse,
+      );
+    });
+
+    testWidgets('橡皮擦：扫过哪条擦哪条，另一条不动', (tester) async {
+      final harness = await pumpEraserSurface(
+        tester,
+        seed: [
+          _annotation(
+            id: 'near',
+            kind: AnnotationKind.ink,
+            points: const [OffsetD(0.25, 0.5), OffsetD(0.35, 0.5)],
+          ),
+          _annotation(
+            id: 'far',
+            kind: AnnotationKind.ink,
+            points: const [OffsetD(0.9, 0.5), OffsetD(0.95, 0.5)],
+          ),
+        ],
+        initial: const AnnotationSettings(
+          editing: true,
+          tool: AnnotationTool.eraser,
+        ),
+      );
+      final rect = tester.getRect(find.byKey(const Key('annotation-surface')));
+
+      // near 的笔画在 x=100~140px、y=150px；从旁边起笔扫过它。
+      await tester.dragFrom(
+        rect.topLeft + const Offset(80, 150),
+        const Offset(90, 0),
+      );
+      await tester.pumpAndSettle();
+
+      expect(harness.erased, ['near']);
+
+      harness.settings.value = harness.settings.value.copyWith(
+        tool: AnnotationTool.pen,
+      );
+      await tester.pumpAndSettle();
+      // far 没被扫到，保持原样。
+      expect(harness.annotations.value.where((a) => a.id == 'far').single.deleted, isFalse);
+
+      harness.annotations.dispose();
+      harness.settings.dispose();
+    });
+
+    testWidgets('手指快速点一下不落笔：交给阅读器当点击处理', (tester) async {
+      final harness = await pumpEraserSurface(
+        tester,
+        initial: const AnnotationSettings(editing: true),
+      );
+      final rect = tester.getRect(find.byKey(const Key('annotation-surface')));
+      final commits = <int>[];
+      // 重新挂一个能数提交的 surface。
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                height: 300,
+                child: AnnotationSurface(
+                  annotations: harness.annotations,
+                  page: 1,
+                  settings: harness.settings,
+                  onCommit: (_, _, _, _, _) => commits.add(1),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final tap = await tester.startGesture(rect.topLeft + const Offset(50, 50));
+      await tap.up();
+      await tester.pump();
+      expect(commits, isEmpty);
+
+      harness.annotations.dispose();
+      harness.settings.dispose();
+    });
+
+    testWidgets('双指落下（捏合/翻页）不画画，单指移动才画', (tester) async {
+      var commits = 0;
+      final annotations = ValueNotifier<List<Annotation>>(const []);
+      final settings = ValueNotifier(
+        const AnnotationSettings(editing: true),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                height: 300,
+                child: AnnotationSurface(
+                  annotations: annotations,
+                  page: 1,
+                  settings: settings,
+                  onCommit: (_, _, _, _, _) => commits++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final rect = tester.getRect(find.byKey(const Key('annotation-surface')));
+
+      // 两根手指几乎同时落下再移动：这是缩放手势，不能留笔。
+      final a = await tester.startGesture(rect.topLeft + const Offset(150, 150));
+      final b = await tester.startGesture(rect.topLeft + const Offset(250, 150));
+      await a.moveBy(const Offset(30, 0));
+      await b.moveBy(const Offset(-30, 0));
+      await a.up();
+      await b.up();
+      await tester.pump();
+      expect(commits, 0);
+
+      // 单指按住后移动：正常落笔。
+      final single = await tester.startGesture(
+        rect.topLeft + const Offset(100, 100),
+      );
+      await single.moveBy(const Offset(80, 40));
+      await single.up();
+      await tester.pump();
+      expect(commits, 1);
+
+      annotations.dispose();
+      settings.dispose();
     });
   });
 }

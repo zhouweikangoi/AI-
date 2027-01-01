@@ -185,6 +185,7 @@ class StudyMaterial {
     this.transcript = const [],
     this.note = '',
     this.source,
+    this.pageOffset = 0,
   });
 
   final String id;
@@ -210,6 +211,11 @@ class StudyMaterial {
   /// record / import / manual
   final String? source;
 
+  /// 纸质页码对齐偏移：PDF 第 N 页对应纸质第 N - pageOffset 页（offset = PDF页 - 纸质页）。
+  /// 扫描版教材前面常有目录、前言等不计入纸质页码的部分；对齐后跳页、续读都按纸质页显示。
+  /// 0 表示未对齐，界面只显示 PDF 页码。
+  final int pageOffset;
+
   StudyMaterial copyWith({
     String? name,
     int? page,
@@ -222,6 +228,7 @@ class StudyMaterial {
     double? duration,
     List<TranscriptSegment>? transcript,
     String? note,
+    int? pageOffset,
   }) =>
       StudyMaterial(
         id: id,
@@ -237,6 +244,7 @@ class StudyMaterial {
         duration: duration ?? this.duration,
         transcript: transcript ?? this.transcript,
         note: note ?? this.note,
+        pageOffset: pageOffset ?? this.pageOffset,
         source: source,
       );
 
@@ -255,6 +263,7 @@ class StudyMaterial {
         'transcript': transcript.map((e) => e.toJson()).toList(),
         if (note.isNotEmpty) 'note': note,
         if (source != null) 'source': source,
+        if (pageOffset != 0) 'pageOffset': pageOffset,
       };
 
   factory StudyMaterial.fromJson(Map<String, dynamic> json) => StudyMaterial(
@@ -281,7 +290,21 @@ class StudyMaterial {
             const [],
         note: json['note'] as String? ?? '',
         source: json['source'] as String?,
+        pageOffset: (json['pageOffset'] as num?)?.toInt() ?? 0,
       );
+}
+
+/// PDF 页码 → 纸质页码；未对齐（offset == 0）或落在正文之前（目录、封面）返回 null。
+int? physicalPageOf(int pdfPage, int offset) {
+  if (offset == 0) return null;
+  final physical = pdfPage - offset;
+  return physical >= 1 ? physical : null;
+}
+
+/// 纸质页码 → PDF 页码；未对齐时返回 null。
+int? pdfPageFromPhysical(int physicalPage, int offset) {
+  if (offset == 0) return null;
+  return physicalPage + offset;
 }
 
 /// 批注：高亮、段落笔记、手写。删除用墓碑，避免另一台设备把已删批注合并回来。
