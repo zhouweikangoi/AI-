@@ -46,6 +46,12 @@ class _RecordingDialogState extends State<_RecordingDialog> {
   String? _error;
   String? _path;
 
+  /// 这次录音的临时目录；取消 / 按返回键 / 出错关闭时由对话框自己清掉，不留垃圾。
+  Directory? _tempDir;
+
+  /// 录音文件是否已经交给调用方（存成材料）；交出去以后临时目录归调用方清理。
+  bool _handedOff = false;
+
   @override
   void initState() {
     super.initState();
@@ -57,7 +63,19 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     _ticker?.cancel();
     _stopwatch.stop();
     unawaited(widget.recorder.dispose());
+    if (!_handedOff) _removeTempDir();
     super.dispose();
+  }
+
+  void _removeTempDir() {
+    final dir = _tempDir;
+    _tempDir = null;
+    if (dir == null) return;
+    try {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    } catch (_) {
+      // 删不掉就交给系统清理缓存，不影响主流程。
+    }
   }
 
   Future<void> _start() async {
@@ -72,9 +90,15 @@ class _RecordingDialogState extends State<_RecordingDialog> {
         return;
       }
       final dir = await Directory.systemTemp.createTemp('jixu-record-');
+      _tempDir = dir;
+      if (!mounted) {
+        _removeTempDir();
+        return;
+      }
       final path = p.join(dir.path, 'recording.m4a');
       await widget.recorder.start(path);
       if (!mounted) {
+        _removeTempDir();
         unawaited(widget.recorder.cancel());
         return;
       }
@@ -114,6 +138,7 @@ class _RecordingDialogState extends State<_RecordingDialog> {
         return;
       }
       if (!mounted) return;
+      _handedOff = true;
       Navigator.of(context)
           .pop(RecordedAudio(file: file, duration: _stopwatch.elapsed));
     } catch (_) {

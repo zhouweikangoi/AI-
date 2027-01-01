@@ -8,6 +8,8 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/audio_player.dart';
+import '../data/image_scale.dart';
+import '../data/pdf_source.dart';
 import '../data/task_repository.dart';
 import '../domain/task.dart';
 import '../state/material_providers.dart';
@@ -1065,7 +1067,7 @@ class _MaterialReaderPageState extends ConsumerState<MaterialReaderPage>
   }
 }
 
-class _PdfBody extends StatelessWidget {
+class _PdfBody extends StatefulWidget {
   const _PdfBody({
     required this.file,
     required this.initialPage,
@@ -1083,13 +1085,123 @@ class _PdfBody extends StatelessWidget {
   final ValueChanged<int> onPageChanged;
 
   @override
+  State<_PdfBody> createState() => _PdfBodyState();
+}
+
+class _PdfBodyState extends State<_PdfBody> {
+  /// 页图缓存预算：一页扫描图的位图约 8MB，默认不设预算时要等整本缓存
+  /// 超出 100MB 才淘汰；显式预算让翻页时更早释放旧页图片。
+  static const _imageBudgetBytes = 48 * 1024 * 1024;
+
+  /// PDFium 会把每页解析出来的对象缓存在文档里，只有关闭文档才释放；扫描版
+  /// 每读一页约多占 10MB。连续读过这么多页并停手后，在当前页原地重开一次
+  /// 文档，把峰值压住，避免读完整本 775 页的书时内存一路涨到 OOM。
+  static const _pagesBeforeReopen = 30;
+  static const _reopenIdleDelay = Duration(milliseconds: 600);
+
+  final PdfImageCacheBudget _imageBudget = PdfImageCacheBudget(
+    maximumBytes: _imageBudgetBytes,
+  );
+  final Set<int> _visitedPages = <int>{};
+  Timer? _reopenTimer;
+  PdfDocumentRef? _documentRef;
+  bool _broken = false;
+  int _generation = 0;
+  late int _startPage;
+  late int _currentPage;
+
+  @override
+  void initState() {
+    super.initState();
+    _startPage = widget.initialPage;
+    _currentPage = widget.initialPage;
+    _open();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PdfBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.file.path != widget.file.path) {
+      _reopenTimer?.cancel();
+      _reopenTimer = null;
+      _generation = 0;
+      _startPage = widget.initialPage;
+      _currentPage = widget.initialPage;
+      _visitedPages.clear();
+      _open();
+    }
+  }
+
+  @override
+  void dispose() {
+    _reopenTimer?.cancel();
+    _imageBudget.dispose();
+    super.dispose();
+  }
+
+  /// 按需读取文件而不是把整份 PDF 读进原生内存：530MB 的扫描版讲义走
+  /// `PdfViewer.file` 会让 Native Heap 常驻多出 ~530MB，换成自定义文件访问后
+  /// 只保留当前渲染页需要的块。
+  void _open() {
+    try {
+      _documentRef = LocalPdfFile(
+        widget.file,
+      ).toDocumentRef(generation: _generation);
+      _broken = false;
+    } on FileSystemException {
+      _documentRef = null;
+      _broken = true;
+    }
+  }
+
+  void _handlePageChanged(int page) {
+    widget.onPageChanged(page);
+    _currentPage = page;
+    _visitedPages.add(page);
+    _reopenTimer?.cancel();
+    if (_visitedPages.length >= _pagesBeforeReopen) {
+      _reopenTimer = Timer(_reopenIdleDelay, _reopenDocument);
+    }
+  }
+
+  /// 停手后在新文档里从当前页继续，旧文档随旧 PdfViewer 一起释放，PDFium 的
+  /// 文档级缓存也随之归还；当前页之后仍可正常向后翻。
+  void _reopenDocument() {
+    _reopenTimer = null;
+    if (!mounted) return;
+    setState(() {
+      _generation++;
+      _startPage = _currentPage;
+      _visitedPages
+        ..clear()
+        ..add(_currentPage);
+      _open();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return PdfViewer.file(
-      file.path,
-      initialPageNumber: initialPage,
+    final documentRef = _documentRef;
+    if (_broken || documentRef == null) {
+      return const _ReaderMessage(
+        icon: JixuGlyph.brokenPage,
+        message: '这个 PDF 打不开，文件可能已损坏',
+      );
+    }
+    return PdfViewer(
+      documentRef,
+      key: ValueKey('pdf-${widget.file.path}-$_generation'),
+      initialPageNumber: _startPage,
       params: PdfViewerParams(
         backgroundColor: scheme.surfaceContainerHigh,
+        // 只在页面进入可视区域时才测量尺寸/渲染：默认打开时要把 775 页全部
+        // 量一遍（FPDF_LoadPage × 775），扫描版大书会因此多占几百 MB 原生内存。
+        behaviorControlParams: const PdfViewerBehaviorControlParams(
+          loadPageDimensionsOnDemand: true,
+        ),
+        imageCacheBudget: _imageBudget,
+        maxImageBytesCachedOnMemory: _imageBudgetBytes,
         pageDropShadow: const BoxShadow(
           color: Color(0x26000000),
           blurRadius: 14,
@@ -1097,16 +1209,16 @@ class _PdfBody extends StatelessWidget {
           offset: Offset(0, 3),
         ),
         onPageChanged: (page) {
-          if (page != null) onPageChanged(page);
+          if (page != null) _handlePageChanged(page);
         },
         // 标注直接画在页面上：平时只读，标注模式下才吃手写笔。
         pageOverlaysBuilder: (context, pageRect, page) => [
           Positioned.fill(
             child: AnnotationSurface(
-              annotations: annotations,
+              annotations: widget.annotations,
               page: page.pageNumber,
-              settings: settings,
-              onCommit: onCommit,
+              settings: widget.settings,
+              onCommit: widget.onCommit,
             ),
           ),
         ],
@@ -1140,6 +1252,7 @@ class _ImageBody extends StatefulWidget {
 }
 
 class _ImageBodyState extends State<_ImageBody> {
+  late final ImageProvider _provider;
   ImageStream? _stream;
   ImageStreamListener? _listener;
   double? _aspectRatio;
@@ -1148,30 +1261,40 @@ class _ImageBodyState extends State<_ImageBody> {
   @override
   void initState() {
     super.initState();
+    // 超大图在解码阶段就降采样，避免整张位图（1 亿像素 ≈ 432MB）被解进内存。
+    _provider = materialImageProvider(widget.file);
     _resolve();
   }
 
   @override
   void dispose() {
-    final listener = _listener;
-    if (listener != null) _stream?.removeListener(listener);
+    _detach();
     super.dispose();
+  }
+
+  /// 监听只能解绑一次：成功/失败回调里已经解绑过的话，dispose 再解绑
+  /// 会撞上「流已释放」的错误（图片损坏时重建界面就会走到这条路径）。
+  void _detach() {
+    final listener = _listener;
+    if (listener == null) return;
+    _listener = null;
+    _stream?.removeListener(listener);
   }
 
   /// 先拿到图片宽高，才能把标注叠在图片本身上，而不是叠在黑边上。
   void _resolve() {
-    final stream = FileImage(widget.file).resolve(const ImageConfiguration());
+    final stream = _provider.resolve(const ImageConfiguration());
     late final ImageStreamListener listener;
     listener = ImageStreamListener(
       (info, _) {
-        _stream?.removeListener(listener);
+        _detach();
         if (!mounted) return;
         setState(() {
           _aspectRatio = info.image.width / info.image.height;
         });
       },
       onError: (error, stackTrace) {
-        _stream?.removeListener(listener);
+        _detach();
         if (!mounted) return;
         setState(() => _failed = true);
       },
@@ -1198,8 +1321,8 @@ class _ImageBodyState extends State<_ImageBody> {
         child: Center(
           child: ratio == null
               // 还没量出宽高时先把图放出来，别用一个转圈挡住内容。
-              ? Image.file(
-                  widget.file,
+              ? Image(
+                  image: _provider,
                   fit: BoxFit.contain,
                   errorBuilder: (context, error, stackTrace) =>
                       const _ReaderMessage(
@@ -1212,8 +1335,8 @@ class _ImageBodyState extends State<_ImageBody> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      Image.file(
-                        widget.file,
+                      Image(
+                        image: _provider,
                         fit: BoxFit.fill,
                         errorBuilder: (context, error, stackTrace) =>
                             const _ReaderMessage(
@@ -1756,7 +1879,11 @@ class _TranscriptDialogState extends State<_TranscriptDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // 软键盘弹出后会挤掉一半高度：对话框可滚动、输入框给一个更矮的下限，
+    // 否则内容被压扁，按钮还会叠在输入框上。
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
       title: Row(
         children: [
           JixuIcon(
@@ -1784,8 +1911,8 @@ class _TranscriptDialogState extends State<_TranscriptDialog> {
             TextField(
               key: const Key('transcript-input'),
               controller: _controller,
-              minLines: 8,
-              maxLines: 14,
+              minLines: 5,
+              maxLines: 10,
               decoration: const InputDecoration(
                 hintText: '00:00 开场\n00:12 第一句',
               ),

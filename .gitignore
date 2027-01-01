@@ -47,6 +47,7 @@ logs/
 .DS_Store
 Thumbs.db
 *.miora
+.workbuddy/
 
 # 构建产物
 dist/
@@ -67,6 +68,7 @@ server/data/
 
 # 例外：演示截图需要入库（计划书与答辩材料要引用）
 !screenshots/*.png
+!screenshots/qc-20270101/*.png
 # 例外：Android 启动图标是构建必需资源
 !product/android/app/src/main/res/mipmap-*/ic_launcher.png
 

@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:pdfrx/pdfrx.dart';
 
 import '../domain/task.dart';
 import 'app_paths.dart';
+import 'import_progress.dart';
+import 'pdf_source.dart';
 
 /// 导入完成后的材料文件信息。路径相对应用私有目录，换平台后仍然有效。
 class ImportedMaterialFile {
@@ -34,6 +36,20 @@ class MaterialImportException implements Exception {
 /// 读取 PDF 页数。抽成参数便于测试替换，不必在单测里启动原生 PDFium。
 typedef PdfPageCounter = Future<int?> Function(String absolutePath);
 
+/// 同一时刻可能有多次导入（虽然界面会拦，但仓库自身也该安全），临时文件名加序号。
+int _tempCounter = 0;
+
+/// 收集 `sha256.startChunkedConversion` 产出的最终摘要。
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) => value = data;
+
+  @override
+  void close() {}
+}
+
 /// 材料文件仓库：文件本体只存在应用私有目录，数据库里只放相对路径和指纹。
 ///
 /// 材料不做单独的 drift 表：它总是跟任务一起读写、单个任务数量很少，
@@ -42,7 +58,7 @@ typedef PdfPageCounter = Future<int?> Function(String absolutePath);
 class MaterialStore {
   MaterialStore({Directory? directory, PdfPageCounter? pageCounter})
       : _directoryOverride = directory,
-        _pageCounter = pageCounter ?? _countPdfPages;
+        _pageCounter = pageCounter ?? countLocalPdfPages;
 
   final Directory? _directoryOverride;
   final PdfPageCounter _pageCounter;
@@ -65,58 +81,120 @@ class MaterialStore {
   /// 复制文件进私有目录，按内容 SHA-256 去重。
   ///
   /// 同一份讲义重复导入（改名后再选一次、换设备后再导入）只会留一份副本；
-  /// 文件先写临时名再改名，导入中途被系统杀掉不会留下半个文件。
+  /// 边复制边算指纹，源文件只读一遍；文件先写 `.part` 临时名再改名，导入中途
+  /// 被系统杀掉不会留下半个文件。[onProgress] 在保存过程与读页数阶段汇报进度。
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
+    MaterialImportProgressCallback? onProgress,
   }) async {
     if (!await source.exists()) {
       throw const MaterialImportException('找不到这个文件');
     }
-    if (await source.length() == 0) {
+    final sourceLength = await source.length();
+    if (sourceLength == 0) {
       throw const MaterialImportException('这个文件是空的');
     }
 
-    // 先流式算指纹，再按指纹命名，避免大文件整块读进内存。
-    final fingerprint = (await sha256.bind(source.openRead()).first).toString();
-    final relativePath = 'materials/$fingerprint${_extensionFor(source.path, kind)}';
-    final target = await resolve(relativePath);
-    final existed = await target.exists();
-
-    if (!existed) {
-      await _materialsDirectory();
-      final temp = File('${target.path}.part');
-      try {
-        await source.copy(temp.path);
-        await temp.rename(target.path);
-      } catch (_) {
-        if (await temp.exists()) await temp.delete();
-        rethrow;
-      }
-    }
-
+    final materials = await _materialsDirectory();
+    final temp = File(
+      p.join(
+        materials.path,
+        '.incoming-${DateTime.now().microsecondsSinceEpoch}-${_tempCounter++}.part',
+      ),
+    );
+    RandomAccessFile? input;
+    RandomAccessFile? output;
+    var reported = 0;
+    onProgress?.call(
+      MaterialImportProgress(
+        stage: MaterialImportStage.saving,
+        total: sourceLength,
+      ),
+    );
     try {
-      final pageCount =
-          kind == MaterialKind.pdf ? await _pageCounter(target.path) : 1;
-      return ImportedMaterialFile(
-        relativePath: relativePath,
-        fingerprint: fingerprint,
-        pageCount: pageCount,
-      );
-    } catch (_) {
-      // 有密码的讲义很常见，得说清是「需要密码」而不是「文件坏了」。
-      final encrypted = kind == MaterialKind.pdf && await _looksEncrypted(target);
-      // 打不开的 PDF 不留在库里，免得下次列表里出现一个点不开的材料。
-      if (!existed) {
-        try {
-          await target.delete();
-        } on FileSystemException {
-          // 删不掉也不影响导入失败的结果。
+      input = await source.open();
+      output = await temp.open(mode: FileMode.write);
+      final digestSink = _DigestSink();
+      final hasher = sha256.startChunkedConversion(digestSink);
+      final buffer = Uint8List(1024 * 1024);
+      while (true) {
+        final read = await input.readInto(buffer);
+        if (read <= 0) break;
+        await output.writeFrom(buffer, 0, read);
+        hasher.add(Uint8List.sublistView(buffer, 0, read));
+        reported += read;
+        if (reported >= sourceLength || reported % buffer.length == 0) {
+          onProgress?.call(
+            MaterialImportProgress(
+              stage: MaterialImportStage.saving,
+              done: reported > sourceLength ? sourceLength : reported,
+              total: sourceLength,
+            ),
+          );
         }
       }
-      throw MaterialImportException(
-        encrypted ? '这个 PDF 有密码，解密后才能导入' : '这个 PDF 打不开，换一个文件试试',
+      await output.flush();
+      await output.close();
+      output = null;
+      await input.close();
+      input = null;
+      hasher.close();
+
+      final fingerprint = digestSink.value.toString();
+      final relativePath =
+          'materials/$fingerprint${_extensionFor(source.path, kind)}';
+      final target = await resolve(relativePath);
+      final existed = await target.exists();
+      if (existed) {
+        await temp.delete();
+      } else {
+        await temp.rename(target.path);
+      }
+
+      onProgress?.call(
+        const MaterialImportProgress(stage: MaterialImportStage.readingPages),
       );
+      try {
+        final pageCount =
+            kind == MaterialKind.pdf ? await _pageCounter(target.path) : 1;
+        return ImportedMaterialFile(
+          relativePath: relativePath,
+          fingerprint: fingerprint,
+          pageCount: pageCount,
+        );
+      } catch (_) {
+        // 有密码的讲义很常见，得说清是「需要密码」而不是「文件坏了」。
+        final encrypted =
+            kind == MaterialKind.pdf && await _looksEncrypted(target);
+        // 打不开的 PDF 不留在库里，免得下次列表里出现一个点不开的材料。
+        if (!existed) {
+          try {
+            await target.delete();
+          } on FileSystemException {
+            // 删不掉也不影响导入失败的结果。
+          }
+        }
+        throw MaterialImportException(
+          encrypted ? '这个 PDF 有密码，解密后才能导入' : '这个 PDF 打不开，换一个文件试试',
+        );
+      }
+    } finally {
+      try {
+        await input?.close();
+      } on FileSystemException {
+        // 已关闭或句柄失效，忽略。
+      }
+      try {
+        await output?.close();
+      } on FileSystemException {
+        // 中途失败时可能已关闭，忽略。
+      }
+      try {
+        if (await temp.exists()) await temp.delete();
+      } on FileSystemException {
+        // 临时文件清不掉不影响导入结果，下次可回收。
+      }
     }
   }
 
@@ -171,16 +249,6 @@ class MaterialStore {
       copies.add('materials/$name');
     }
     return copies;
-  }
-
-  static Future<int?> _countPdfPages(String path) async {
-    await pdfrxFlutterInitialize();
-    final document = await PdfDocument.openFile(path);
-    try {
-      return document.pages.length;
-    } finally {
-      await document.dispose();
-    }
   }
 
   static String _extensionFor(String path, MaterialKind kind) {

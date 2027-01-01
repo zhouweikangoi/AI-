@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jixu_app/src/app.dart';
 import 'package:jixu_app/src/data/audio_player.dart';
 import 'package:jixu_app/src/data/audio_recorder.dart';
+import 'package:jixu_app/src/data/import_progress.dart';
 import 'package:jixu_app/src/data/material_cleanup.dart';
 import 'package:jixu_app/src/data/material_picker.dart';
 import 'package:jixu_app/src/data/material_store.dart';
@@ -166,6 +167,7 @@ class _FailingMaterialStore extends MaterialStore {
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
+    MaterialImportProgressCallback? onProgress,
   }) async => throw const MaterialImportException('找不到这个文件');
 }
 
@@ -175,6 +177,7 @@ class _BrokenMaterialStore extends MaterialStore {
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
+    MaterialImportProgressCallback? onProgress,
   }) async => throw StateError('unexpected');
 }
 
@@ -188,11 +191,51 @@ class _FakeMaterialStore extends MaterialStore {
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
+    MaterialImportProgressCallback? onProgress,
   }) async => ImportedMaterialFile(
     relativePath: 'materials/fake.pdf',
     fingerprint: 'fake-fingerprint',
     pageCount: kind == MaterialKind.pdf ? 30 : null,
   );
+}
+
+/// 分段停在各个导入阶段的仓库：验证进度条按阶段展示。
+class _ProgressMaterialStore extends MaterialStore {
+  final savingGate = Completer<void>();
+  final midGate = Completer<void>();
+  final pagesGate = Completer<void>();
+
+  @override
+  Future<ImportedMaterialFile> import(
+    File source, {
+    required MaterialKind kind,
+    MaterialImportProgressCallback? onProgress,
+  }) async {
+    onProgress?.call(
+      const MaterialImportProgress(
+        stage: MaterialImportStage.saving,
+        total: 200 * 1024 * 1024,
+      ),
+    );
+    await savingGate.future;
+    onProgress?.call(
+      const MaterialImportProgress(
+        stage: MaterialImportStage.saving,
+        done: 100 * 1024 * 1024,
+        total: 200 * 1024 * 1024,
+      ),
+    );
+    await midGate.future;
+    onProgress?.call(
+      const MaterialImportProgress(stage: MaterialImportStage.readingPages),
+    );
+    await pagesGate.future;
+    return const ImportedMaterialFile(
+      relativePath: 'materials/fake.pdf',
+      fingerprint: 'fake-fingerprint',
+      pageCount: 30,
+    );
+  }
 }
 
 /// 导入卡在网关上的仓库，用来验证导入期间按钮不可重复点。
@@ -203,6 +246,7 @@ class _SlowMaterialStore extends MaterialStore {
   Future<ImportedMaterialFile> import(
     File source, {
     required MaterialKind kind,
+    MaterialImportProgressCallback? onProgress,
   }) async {
     await gate.future;
     return const ImportedMaterialFile(
@@ -1245,6 +1289,100 @@ void main() {
     expect(find.text('笔记 · 8 字'), findsOneWidget);
   });
 
+  testWidgets('平板横屏弹出软键盘时，写笔记对话框不压扁、按钮不叠在输入框上', (tester) async {
+    final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+    await _pumpApp(tester, repository, size: const Size(1280, 800));
+
+    await tester.tap(find.text('第三章').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('material-add-note')));
+    await tester.pumpAndSettle();
+
+    // 模拟横屏平板弹出软键盘（约 380dp 高）。
+    tester.view.viewInsets = const FakeViewPadding(bottom: 380);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+
+    final body = find.byKey(const Key('note-body'));
+    final save = find.byKey(const Key('note-save'));
+    expect(body, findsOneWidget);
+    expect(save, findsOneWidget);
+    final bodyRect = tester.getRect(body);
+    final saveRect = tester.getRect(save);
+    expect(
+      bodyRect.height,
+      greaterThanOrEqualTo(80),
+      reason: '键盘弹出后正文输入区不能被压成一条缝',
+    );
+    expect(
+      bodyRect.overlaps(saveRect),
+      isFalse,
+      reason: '「建好」按钮不能叠在输入框上',
+    );
+
+    await tester.enterText(body, '键盘下的笔记');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(repository.findById('a')!.materials.single.note, '键盘下的笔记');
+  });
+
+  testWidgets('任务没写备注但已有续读位置时，卡片不再显示「还没有开始」', (tester) async {
+    const material = StudyMaterial(
+      id: 'm1',
+      kind: MaterialKind.pdf,
+      name: '讲义.pdf',
+      page: 8,
+      pageCount: 30,
+    );
+    final reading = _task(
+      id: 'a',
+      title: '有进度的任务',
+      materials: const [material],
+      anchor: const Anchor(materialId: 'm1', page: 8),
+    );
+    final described = _task(
+      id: 'b',
+      title: '写了描述的任务',
+    ).copyWith(description: '先看第三章');
+    final fresh = _task(id: 'c', title: '没开始的任务');
+    await _pumpApp(
+      tester,
+      MemoryTaskRepository([reading, described, fresh]),
+      size: const Size(1200, 800),
+    );
+
+    Finder tileOf(String title) => find.ancestor(
+      of: find.text(title),
+      matching: find.byType(TaskTile),
+    );
+
+    expect(
+      find.descendant(
+        of: tileOf('有进度的任务'),
+        matching: find.textContaining('读到《讲义.pdf》第 8 页'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: tileOf('有进度的任务'),
+        matching: find.text('还没有开始'),
+      ),
+      findsNothing,
+      reason: '有续读位置就不该说还没开始',
+    );
+    expect(
+      find.descendant(of: tileOf('写了描述的任务'), matching: find.text('先看第三章')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: tileOf('没开始的任务'), matching: find.text('还没有开始')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('可以给材料补引用信息，副标题里显示作者和年份', (tester) async {
     const material = StudyMaterial(
       id: 'm1',
@@ -1753,7 +1891,7 @@ void main() {
       repository,
       size: const Size(500, 900),
       materialStore: _FakeMaterialStore(),
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: File('讲义.pdf'),
         name: '讲义.pdf',
         kind: MaterialKind.pdf,
@@ -1775,7 +1913,7 @@ void main() {
       MemoryTaskRepository([_task(id: 'a', title: '第三章')]),
       size: const Size(500, 900),
       materialStore: _FailingMaterialStore(),
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: File('讲义.pdf'),
         name: '讲义.pdf',
         kind: MaterialKind.pdf,
@@ -1797,7 +1935,7 @@ void main() {
       repository,
       size: const Size(500, 900),
       materialStore: _FakeMaterialStore(),
-      filePicker: () async => null,
+      filePicker: ({onProgress}) async => null,
     );
 
     await tester.tap(find.text('第三章'));
@@ -1828,7 +1966,7 @@ void main() {
       repository,
       size: const Size(500, 900),
       materialStore: _FakeMaterialStore(),
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: picked,
         name: '第三讲.mp3',
         kind: MaterialKind.audio,
@@ -1857,7 +1995,7 @@ void main() {
       MemoryTaskRepository([_task(id: 'a', title: '第三章')]),
       size: const Size(500, 900),
       materialStore: _FailingMaterialStore(),
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: picked,
         name: '讲义.pdf',
         kind: MaterialKind.pdf,
@@ -2194,7 +2332,7 @@ void main() {
       repository,
       size: const Size(500, 900),
       materialStore: _FakeMaterialStore(),
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: File('讲义.pdf'),
         name: '讲义.pdf',
         kind: MaterialKind.pdf,
@@ -2226,7 +2364,7 @@ void main() {
       repository,
       size: const Size(500, 900),
       materialStore: _FakeMaterialStore(),
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: File('板书.png'),
         name: '板书.png',
         kind: MaterialKind.image,
@@ -2255,7 +2393,7 @@ void main() {
       repository,
       size: const Size(500, 900),
       materialStore: store,
-      filePicker: () async => PickedMaterialFile(
+      filePicker: ({onProgress}) async => PickedMaterialFile(
         file: File('讲义.pdf'),
         name: '讲义.pdf',
         kind: MaterialKind.pdf,
@@ -2282,6 +2420,89 @@ void main() {
 
     expect(repository.findById('a')!.materials, hasLength(1));
     expect(find.text('添加中…'), findsNothing);
+  });
+
+  testWidgets('导入大文件时显示准备 / 保存 / 读取页数进度，完成后消失', (tester) async {
+    final store = _ProgressMaterialStore();
+    final pickGate = Completer<void>();
+    final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+    await _pumpApp(
+      tester,
+      repository,
+      size: const Size(500, 900),
+      materialStore: store,
+      filePicker: ({onProgress}) async {
+        onProgress?.call(
+          const MaterialImportProgress(
+            stage: MaterialImportStage.preparing,
+            done: 100 * 1024 * 1024,
+            total: 200 * 1024 * 1024,
+            name: '大讲义.pdf',
+          ),
+        );
+        await pickGate.future;
+        return PickedMaterialFile(
+          file: File('大讲义.pdf'),
+          name: '大讲义.pdf',
+          kind: MaterialKind.pdf,
+        );
+      },
+    );
+
+    await tester.tap(find.text('第三章'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('material-add')));
+    await tester.pump();
+    await tester.pump();
+
+    // 阶段一：原生把系统文件复制到缓存。
+    expect(find.text('正在准备文件《大讲义.pdf》'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
+    expect(find.text('100 MB / 200 MB'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(
+            find.byKey(const Key('material-import-bar')),
+          )
+          .value,
+      0.5,
+    );
+
+    pickGate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    // 阶段二：写入材料目录，确定进度。
+    expect(find.text('正在保存文件《大讲义.pdf》'), findsOneWidget);
+    store.savingGate.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('正在保存文件《大讲义.pdf》'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
+
+    store.midGate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    // 阶段三：读取页数，不确定进度。
+    expect(find.text('正在读取页数《大讲义.pdf》'), findsOneWidget);
+    expect(find.textContaining('%'), findsNothing);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(
+            find.byKey(const Key('material-import-bar')),
+          )
+          .value,
+      isNull,
+    );
+
+    store.pagesGate.complete();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    expect(repository.findById('a')!.materials, hasLength(1));
+    expect(find.byKey(const Key('material-import-progress')), findsNothing);
   });
 
   group('移除材料可以撤销', () {
@@ -2431,18 +2652,13 @@ void main() {
 
       // 撤销窗口还没结束，副本必须还在。
       expect(releaser.released, isEmpty);
-      // 开着无障碍朗读时 SnackBar 不会自动消失：这时窗口过了也不能删，
-      // 否则屏幕上「撤销」还在、副本已经没了。
+      expect(find.textContaining('已移除'), findsOneWidget);
+
+      // 窗口结束仍没撤销：撤销条自动收起、副本回收。
+      // 不能因为「带操作按钮就常驻」的默认行为一直停在底部挡住「删除」等按钮。
       await tester.pump(const Duration(seconds: 6));
       await tester.pumpAndSettle();
-      expect(find.textContaining('已移除'), findsOneWidget);
-      expect(releaser.released, isEmpty);
-
-      // 用户手动关掉 SnackBar，撤销窗口才真正结束。
-      ScaffoldMessenger.of(tester.element(find.textContaining('已移除')))
-          .hideCurrentSnackBar();
-      await tester.pumpAndSettle();
-
+      expect(find.textContaining('已移除'), findsNothing);
       expect(releaser.released.single.fingerprint, 'f1');
     });
   });
@@ -2794,7 +3010,7 @@ void main() {
         repository,
         size: const Size(500, 900),
         materialStore: _BrokenMaterialStore(),
-        filePicker: () async => PickedMaterialFile(
+        filePicker: ({onProgress}) async => PickedMaterialFile(
           file: File('whatever.pdf'),
           name: '讲义.pdf',
           kind: MaterialKind.pdf,
@@ -2976,9 +3192,9 @@ void main() {
       String taskTitle,
       String materialName,
     ) async {
-      await tester.tap(find.text(taskTitle));
+      await tester.tap(find.text(taskTitle).first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text(materialName));
+      await tester.tap(find.text(materialName).first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       // 图片解码、文件读取都是真实异步 IO，多让几轮事件循环再断言。
@@ -3031,6 +3247,60 @@ void main() {
       expect(transcript.single.text, '第一句');
       expect(transcript.single.start, 10);
       expect(find.textContaining('第一句'), findsOneWidget);
+    });
+
+    testWidgets('平板横屏弹出软键盘时，听写稿对话框不压扁、按钮不叠在输入框上', (tester) async {
+      final temp = await seedAudio(tester);
+      const material = StudyMaterial(
+        id: 'm1',
+        kind: MaterialKind.audio,
+        name: '第三讲录音',
+        fingerprint: 'a1',
+        filePath: 'materials/lecture.m4a',
+        duration: 100,
+      );
+      final repository = MemoryTaskRepository([
+        _task(id: 'a', title: '第三章', materials: const [material]),
+      ]);
+      final player = _FakeAudioPlayer();
+      await _pumpApp(
+        tester,
+        repository,
+        size: const Size(1280, 800),
+        materialStore: MaterialStore(directory: temp),
+        audioPlayer: () => player,
+      );
+      await openMaterial(tester, '第三章', '第三讲录音');
+
+      await tester.tap(find.byKey(const Key('transcript-edit')));
+      await tester.pumpAndSettle();
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 380);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+
+      final input = find.byKey(const Key('transcript-input'));
+      final save = find.byKey(const Key('transcript-save'));
+      final inputRect = tester.getRect(input);
+      final saveRect = tester.getRect(save);
+      expect(
+        inputRect.height,
+        greaterThanOrEqualTo(90),
+        reason: '键盘弹出后听写稿输入区要留出足够多行',
+      );
+      expect(
+        inputRect.overlaps(saveRect),
+        isFalse,
+        reason: '「保存」按钮不能叠在输入框上',
+      );
+
+      await tester.enterText(input, '00:10 第一句\n00:15 第二句');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpAndSettle();
+      final transcript = repository.findById('a')!.materials.single.transcript;
+      expect(transcript.map((segment) => segment.text), ['第一句', '第二句']);
     });
 
     testWidgets('音频加载失败时给出明确提示', (tester) async {

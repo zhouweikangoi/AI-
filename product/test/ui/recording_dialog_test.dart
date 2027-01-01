@@ -324,4 +324,53 @@ void main() {
     await _flushIo(tester);
     expect(recorder.cancelled, isTrue);
   });
+
+  testWidgets('录音中取消：临时录音目录被清掉，不留垃圾', (tester) async {
+    final recorder = _FakeRecorder(writeOnStart: [1, 2, 3]);
+    final host = await _openDialog(tester, recorder);
+    await _flushIo(tester);
+    final dir = Directory(recorder.startedPath!).parent;
+    expect(dir.existsSync(), isTrue);
+
+    await tester.tap(find.byKey(const Key('record-cancel')));
+    await tester.pumpAndSettle();
+
+    expect(host.closed, isTrue);
+    expect(host.result, isNull);
+    expect(dir.existsSync(), isFalse, reason: '取消录音后临时目录应该被删掉');
+  });
+
+  testWidgets('系统返回键关掉录音对话框：同样清理临时目录', (tester) async {
+    final recorder = _FakeRecorder(writeOnStart: [1, 2, 3]);
+    final host = await _openDialog(tester, recorder);
+    await _flushIo(tester);
+    final dir = Directory(recorder.startedPath!).parent;
+    expect(dir.existsSync(), isTrue);
+
+    // 键盘/系统返回键走路由 pop，不经过「取消」按钮。
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(host.closed, isTrue);
+    expect(host.result, isNull);
+    expect(recorder.disposed, isTrue);
+    expect(dir.existsSync(), isFalse, reason: '返回键关闭后也不该留下临时录音');
+  });
+
+  testWidgets('停止成功后临时文件交给调用方，不会被对话框提前删掉', (tester) async {
+    final recorder = _FakeRecorder(writeOnStart: [1, 2, 3]);
+    final host = await _openDialog(tester, recorder);
+    await _flushIo(tester);
+
+    await tester.tap(find.byKey(const Key('record-stop')));
+    await _flushIo(tester);
+    await tester.pumpAndSettle();
+
+    final result = host.result;
+    expect(result, isNotNull);
+    expect(result!.file.existsSync(), isTrue);
+    expect(result.file.parent.existsSync(), isTrue);
+    // 调用方（任务详情）负责在导入后删除，这里手动收尾。
+    result.file.parent.deleteSync(recursive: true);
+  });
 }

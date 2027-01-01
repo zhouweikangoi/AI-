@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/material_picker.dart';
+import '../data/import_progress.dart';
 import '../data/material_store.dart';
 import '../data/task_repository.dart';
 import '../domain/task.dart';
@@ -128,6 +129,8 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
   bool _importing = false;
   bool _recording = false;
   bool _adopting = false;
+  MaterialImportProgress? _importProgress;
+  String? _importingName;
 
   /// 补充说明默认收起：有内容才展开，没内容时任务详情不出现必须填的空。
   bool _showProgressField = false;
@@ -346,16 +349,41 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
 
   void _clearDue() => _update((task) => task.copyWith(clearDueAt: true));
 
+  void _onImportProgress(MaterialImportProgress progress) {
+    if (!mounted) return;
+    setState(() {
+      _importProgress = progress;
+      final name = progress.name;
+      if (name != null && name.isNotEmpty) _importingName = name;
+    });
+  }
+
   Future<void> _addMaterial() async {
     if (_importing) return;
-    setState(() => _importing = true);
+    setState(() {
+      _importing = true;
+      _importProgress = const MaterialImportProgress(
+        stage: MaterialImportStage.preparing,
+      );
+      _importingName = null;
+    });
     PickedMaterialFile? picked;
     try {
-      picked = await ref.read(materialFilePickerProvider)();
+      picked = await ref
+          .read(materialFilePickerProvider)(onProgress: _onImportProgress);
       if (picked == null) return;
-      final imported = await ref
-          .read(materialStoreProvider)
-          .import(picked.file, kind: picked.kind);
+      if (!mounted) return;
+      setState(() {
+        _importingName = picked!.name;
+        _importProgress = const MaterialImportProgress(
+          stage: MaterialImportStage.saving,
+        );
+      });
+      final imported = await ref.read(materialStoreProvider).import(
+        picked.file,
+        kind: picked.kind,
+        onProgress: _onImportProgress,
+      );
       if (!mounted) return;
       if (_draft.materials.any((m) => m.fingerprint == imported.fingerprint)) {
         _showSnack('这份材料已经在任务里了');
@@ -389,7 +417,13 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
           }
         } catch (_) {}
       }
-      if (mounted) setState(() => _importing = false);
+      if (mounted) {
+        setState(() {
+          _importing = false;
+          _importProgress = null;
+          _importingName = null;
+        });
+      }
     }
   }
 
@@ -544,6 +578,10 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
       SnackBar(
         content: Text('已移除《${material.name}》'),
         duration: _undoWindow,
+        // 带操作按钮的 SnackBar 默认会常驻（persist 默认取 action != null）：
+        // 不开这一项，撤销条会一直停在屏幕底部，既挡住「删除」等按钮，
+        // 也让 closed 永远不回调、副本永远不回收。
+        persist: false,
         action: SnackBarAction(
           label: '撤销',
           onPressed: () => _restoreMaterial(
@@ -556,8 +594,8 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
         ),
       ),
     );
-    // 以 SnackBar 真正消失为准再回收：开了无障碍朗读时它不会自动消失，
-    // 这时按时间删文件会出现「撤销还在、副本已经没了」。
+    // 以 SnackBar 真正消失为准再回收：撤销窗口到了自动收起（timeout）或用户
+    // 手动关掉，才删文件；点了「撤销」（action）时保留副本。
     unawaited(
       snack.closed.then((reason) {
         if (reason == SnackBarClosedReason.action) return;
@@ -877,6 +915,8 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
                 materials: _draft.materials,
                 anchor: _draft.progress.anchor,
                 importing: _importing,
+                importProgress: _importProgress,
+                importingName: _importingName,
                 recording: _recording,
                 onAdd: _addMaterial,
                 onAddNote: _addNote,
@@ -1013,6 +1053,8 @@ class _MaterialsSection extends StatelessWidget {
     required this.materials,
     required this.anchor,
     required this.importing,
+    required this.importProgress,
+    required this.importingName,
     required this.recording,
     required this.onAdd,
     required this.onAddNote,
@@ -1025,6 +1067,8 @@ class _MaterialsSection extends StatelessWidget {
   final List<StudyMaterial> materials;
   final Anchor? anchor;
   final bool importing;
+  final MaterialImportProgress? importProgress;
+  final String? importingName;
   final bool recording;
   final VoidCallback onAdd;
   final VoidCallback onAddNote;
@@ -1108,6 +1152,11 @@ class _MaterialsSection extends StatelessWidget {
                 ),
               ],
             ),
+            if (importing)
+              _ImportProgressRow(
+                progress: importProgress,
+                fallbackName: importingName,
+              ),
           ],
         ),
       );
@@ -1151,6 +1200,11 @@ class _MaterialsSection extends StatelessWidget {
             ),
           ],
         ),
+        if (importing)
+          _ImportProgressRow(
+            progress: importProgress,
+            fallbackName: importingName,
+          ),
       ],
     );
   }
@@ -1180,6 +1234,100 @@ class _MaterialsSection extends StatelessWidget {
         return null;
     }
   }
+}
+
+/// 导入进度条：选大文件时告诉学生现在在哪一步、处理了多少、文件多大。
+class _ImportProgressRow extends StatelessWidget {
+  const _ImportProgressRow({required this.progress, required this.fallbackName});
+
+  final MaterialImportProgress? progress;
+  final String? fallbackName;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final current = progress;
+    final stage = current?.stage ?? MaterialImportStage.preparing;
+    final name = (current?.name?.isNotEmpty ?? false)
+        ? current!.name
+        : fallbackName;
+    final percent = current?.fraction;
+    final action = switch (stage) {
+      MaterialImportStage.preparing => '正在准备文件',
+      MaterialImportStage.saving => '正在保存文件',
+      MaterialImportStage.readingPages => '正在读取页数',
+    };
+    final label = name == null || name.isEmpty ? '$action…' : '$action《$name》';
+    final total = current?.total ?? 0;
+    final sizeText = total > 0
+        ? '${_formatBytes(current?.done ?? 0)} / ${_formatBytes(total)}'
+        : null;
+    return Padding(
+      key: const Key('material-import-progress'),
+      padding: const EdgeInsets.only(top: 6, bottom: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (percent != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '${(percent * 100).round()}%',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              key: const Key('material-import-bar'),
+              value: percent,
+              minHeight: 4,
+              backgroundColor: scheme.surfaceContainerHighest,
+            ),
+          ),
+          if (sizeText != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              sizeText,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+String _formatBytes(int bytes) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+  }
+  if (bytes >= 1024 * 1024) {
+    final mb = bytes / (1024 * 1024);
+    return '${mb >= 100 ? mb.toStringAsFixed(0) : mb.toStringAsFixed(1)} MB';
+  }
+  if (bytes >= 1024) return '${(bytes / 1024).round()} KB';
+  return '$bytes B';
 }
 
 class _MaterialTile extends StatelessWidget {
@@ -1523,7 +1671,11 @@ class _NoteDraftDialogState extends State<_NoteDraftDialog> {
 
   @override
   Widget build(BuildContext context) {
+    // 软键盘弹出后会挤掉一半高度：对话框可滚动、正文框给一个更矮的下限，
+    // 否则内容被压扁，按钮还会叠在输入框上。
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
       title: Row(
         children: [
           JixuIcon(
@@ -1551,8 +1703,8 @@ class _NoteDraftDialogState extends State<_NoteDraftDialog> {
               key: const Key('note-body'),
               controller: _body,
               autofocus: true,
-              minLines: 6,
-              maxLines: 12,
+              minLines: 4,
+              maxLines: 8,
               decoration: const InputDecoration(hintText: '这节课的提纲、老师强调的点…'),
             ),
           ],

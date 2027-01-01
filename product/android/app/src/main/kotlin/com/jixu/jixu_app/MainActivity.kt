@@ -3,6 +3,7 @@ package com.jixu.jixu_app
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -13,16 +14,18 @@ import java.util.UUID
 
 class MainActivity : FlutterActivity() {
     private var pendingResult: MethodChannel.Result? = null
+    private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "pick" -> pickFile(result)
-                    else -> result.notImplemented()
-                }
+        val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        channel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pick" -> pickFile(result)
+                else -> result.notImplemented()
             }
+        }
     }
 
     private fun pickFile(result: MethodChannel.Result) {
@@ -73,7 +76,9 @@ class MainActivity : FlutterActivity() {
 
     private fun copyToCache(uri: Uri): Map<String, String> {
         val mime = contentResolver.getType(uri)
-        val fileName = resolveFileName(queryDisplayName(uri), mime)
+        val meta = queryMeta(uri)
+        val fileName = resolveFileName(meta.first, mime)
+        val total = meta.second ?: assetFileLength(uri)
         val dir = File(cacheDir, "picked/${UUID.randomUUID()}").apply { mkdirs() }
         val target = File(dir, fileName)
         try {
@@ -82,12 +87,22 @@ class MainActivity : FlutterActivity() {
             input.use { source ->
                 target.outputStream().use { sink ->
                     val buffer = ByteArray(64 * 1024)
+                    var copied = 0L
+                    var lastReportedAt = 0L
+                    reportCopyProgress(fileName, copied, total)
                     while (true) {
                         val read = source.read(buffer)
                         if (read < 0) break
                         sink.write(buffer, 0, read)
+                        copied += read
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastReportedAt >= 100) {
+                            lastReportedAt = now
+                            reportCopyProgress(fileName, copied, total)
+                        }
                     }
                     sink.flush()
+                    reportCopyProgress(fileName, copied, total)
                 }
             }
             if (target.length() == 0L) throw IOException("文件是空的")
@@ -102,17 +117,61 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    private fun queryDisplayName(uri: Uri): String? {
+    /// 把「系统文件复制到应用缓存」的进度回报给 Dart 侧，大文件导入时界面能显示进度条。
+    private fun reportCopyProgress(name: String, copied: Long, total: Long?) {
+        val methodChannel = channel ?: return
+        runOnUiThread {
+            methodChannel.invokeMethod(
+                "pickProgress",
+                mapOf(
+                    "done" to copied,
+                    "total" to (total?.takeIf { it > 0 } ?: 0L),
+                    "name" to name,
+                ),
+            )
+        }
+    }
+
+    private fun assetFileLength(uri: Uri): Long? {
         return try {
-            contentResolver
-                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (!cursor.moveToFirst()) return@use null
-                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (index < 0) null else cursor.getString(index)
-                }
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                descriptor.length.takeIf { it > 0 }
+            }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /// 一次查询拿到显示名与大小；大小拿不到返回 null（界面显示不确定进度）。
+    private fun queryMeta(uri: Uri): Pair<String?, Long?> {
+        return try {
+            contentResolver
+                .query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )
+                ?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use Pair(null, null)
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    val name = if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        cursor.getString(nameIndex)
+                    } else {
+                        null
+                    }
+                    val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        cursor.getLong(sizeIndex)
+                    } else {
+                        null
+                    }
+                    Pair(name, size)
+                }
+                ?: Pair(null, null)
+        } catch (_: Exception) {
+            Pair(null, null)
         }
     }
 

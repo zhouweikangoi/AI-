@@ -161,6 +161,8 @@ class TaskTile extends StatelessWidget {
         : dueColor(scheme, due.tone);
     final muted = scheme.onSurfaceVariant;
     final resume = resumePointOf(task);
+    final hasOwnText = _hasOwnText(task);
+    final resumeInSnippet = !hasOwnText && (resume?.canContinue ?? false);
     final radius = BorderRadius.circular(14);
     final cardColor = theme.brightness == Brightness.dark
         ? scheme.surfaceContainerHigh
@@ -217,7 +219,7 @@ class TaskTile extends StatelessWidget {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            _snippet(task),
+                            _snippet(task, resume),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
@@ -229,7 +231,7 @@ class TaskTile extends StatelessWidget {
                             children: [
                               Expanded(
                                 child: Text(
-                                  _meta(task, resume),
+                                  _meta(task, resume, resumeShown: resumeInSnippet),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelSmall?.copyWith(
@@ -281,17 +283,32 @@ class TaskTile extends StatelessWidget {
     );
   }
 
-  static String _snippet(Task task) {
+  /// 有没有用户自己写的进度备注或描述（有才用它们当副标题）。
+  static bool _hasOwnText(Task task) {
+    for (final raw in [task.progress.note, task.description]) {
+      if (raw.split('\n').first.trim().isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// 副标题：优先进度备注/描述；空白任务已经读过、听过时用续读位置，
+  /// 别一边写「还没有开始」一边写「读到第 8 页」。
+  static String _snippet(Task task, ResumePoint? resume) {
     for (final raw in [task.progress.note, task.description]) {
       final firstLine = raw.split('\n').first.trim();
       if (firstLine.isNotEmpty) return firstLine;
     }
+    if (resume != null && resume.canContinue) return resume.text;
     return '还没有开始';
   }
 
-  static String _meta(Task task, ResumePoint? resume) {
+  static String _meta(
+    Task task,
+    ResumePoint? resume, {
+    required bool resumeShown,
+  }) {
     final parts = <String>[];
-    if (resume != null) parts.add(resume.text);
+    if (resume != null && !resumeShown) parts.add(resume.text);
     parts.add('${formatDateTime(task.updatedAt)} 更新');
     if (task.materials.isNotEmpty) parts.add('材料 ${task.materials.length}');
     if (task.liveAnnotations.isNotEmpty) {

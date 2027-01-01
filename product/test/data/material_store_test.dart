@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jixu_app/src/data/import_progress.dart';
 import 'package:jixu_app/src/data/material_store.dart';
 import 'package:jixu_app/src/domain/task.dart';
 import 'package:path/path.dart' as p;
@@ -274,6 +275,45 @@ void main() {
       expect(imported.relativePath, endsWith('.$ext'), reason: ext);
       expect(imported.pageCount, 1);
     }
+  });
+
+  test('导入大文件时按阶段汇报进度，保存进度单调递增到总量', () async {
+    final source = File(p.join(temp.path, 'big.pdf'));
+    final bytes = List<int>.generate(2500 * 1024, (i) => i & 0xff);
+    await source.writeAsBytes(bytes);
+    final events = <MaterialImportProgress>[];
+
+    final imported = await storeWith().import(
+      source,
+      kind: MaterialKind.pdf,
+      onProgress: events.add,
+    );
+
+    expect(imported.pageCount, 12);
+    final saving = events
+        .where((event) => event.stage == MaterialImportStage.saving)
+        .toList();
+    expect(saving, isNotEmpty);
+    expect(saving.first.done, 0);
+    expect(saving.first.total, bytes.length);
+    expect(saving.last.done, bytes.length);
+    expect(saving.last.fraction, 1.0);
+    for (var i = 1; i < saving.length; i++) {
+      expect(saving[i].done, greaterThanOrEqualTo(saving[i - 1].done));
+      expect(saving[i].done, lessThanOrEqualTo(bytes.length));
+    }
+    // 中间要有真实可见的进度，而不是只有 0% 直接跳 100%。
+    expect(
+      saving.any((event) => event.done > 0 && event.done < bytes.length),
+      isTrue,
+    );
+    // 保存完之后才进入读取页数阶段，且读页数是不确定进度。
+    expect(events.last.stage, MaterialImportStage.readingPages);
+    expect(events.last.fraction, isNull);
+    expect(
+      events.indexWhere((event) => event.stage == MaterialImportStage.readingPages),
+      greaterThan(events.lastIndexWhere((event) => event.stage == MaterialImportStage.saving)),
+    );
   });
 
   test('MaterialImportException.toString 直接返回原因', () {

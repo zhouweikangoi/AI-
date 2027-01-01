@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jixu_app/src/data/import_progress.dart';
 import 'package:jixu_app/src/data/material_picker.dart';
 import 'package:jixu_app/src/data/material_store.dart';
 import 'package:jixu_app/src/domain/task.dart';
@@ -40,6 +43,45 @@ void main() {
       expect(picked.kind, MaterialKind.audio);
       expect(picked.temporary, isTrue);
       expect(picked.file.path, p.join('cache', 'picked', 'id1', '第三讲.mp3'));
+    });
+
+    test('原生复制大文件时通过通道回报进度', () async {
+      final progress = <MaterialImportProgress>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'pick');
+        await messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('pickProgress', {
+              'done': 100,
+              'total': 400,
+              'name': '大讲义.pdf',
+            }),
+          ),
+          (_) {},
+        );
+        return {
+          'path': p.join('cache', 'picked', 'id3', '大讲义.pdf'),
+          'name': '大讲义.pdf',
+          'mime': 'application/pdf',
+        };
+      });
+
+      final picked = await pickAndroidMaterialFile(
+        channel: channel,
+        onProgress: progress.add,
+      );
+
+      expect(picked!.name, '大讲义.pdf');
+      expect(progress, [
+        const MaterialImportProgress(
+          stage: MaterialImportStage.preparing,
+          done: 100,
+          total: 400,
+          name: '大讲义.pdf',
+        ),
+      ]);
+      expect(progress.single.fraction, 0.25);
     });
 
     test('名字为空时用缓存文件名兜底', () async {
@@ -88,6 +130,40 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('选到不支持的文件类型：删掉缓存副本，不留垃圾', () async {
+      late Directory dir;
+      late File cached;
+      await Directory.systemTemp.createTemp('jixu-picker-test').then((temp) {
+        addTearDown(() {
+          if (temp.existsSync()) temp.deleteSync(recursive: true);
+        });
+        dir = Directory(p.join(temp.path, 'picked', 'id9'))
+          ..createSync(recursive: true);
+        cached = File(p.join(dir.path, '压缩包.zip'))
+          ..writeAsBytesSync([1, 2, 3]);
+      });
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return {
+          'path': cached.path,
+          'name': '压缩包.zip',
+          'mime': 'application/zip',
+        };
+      });
+
+      await expectLater(
+        pickAndroidMaterialFile(channel: channel),
+        throwsA(
+          isA<MaterialImportException>().having(
+            (error) => error.message,
+            'message',
+            '只能添加 PDF、图片或音频',
+          ),
+        ),
+      );
+
+      expect(dir.existsSync(), isFalse, reason: '缓存里的临时副本应该随失败一起删掉');
     });
   });
 
