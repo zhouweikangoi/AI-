@@ -19,6 +19,7 @@ import 'package:jixu_app/src/ui/annotation_layer.dart';
 import 'package:jixu_app/src/ui/material_reader_page.dart';
 import 'package:jixu_app/src/ui/task_list_view.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 /// 内存仓库：与 drift 实现同一接口，测试不触碰真实数据库文件。
 class MemoryTaskRepository implements TaskRepository {
@@ -1812,6 +1813,65 @@ void main() {
       isNotNull,
     );
     expect(find.text('添加中…'), findsNothing);
+  });
+
+  testWidgets('Android 选中的缓存副本导入成功后会被清理', (tester) async {
+    final cacheDir = Directory.systemTemp.createTempSync('jixu-pick-');
+    addTearDown(() {
+      if (cacheDir.existsSync()) cacheDir.deleteSync(recursive: true);
+    });
+    final picked = File(p.join(cacheDir.path, '第三讲.mp3'))
+      ..writeAsBytesSync([1, 2, 3]);
+    final repository = MemoryTaskRepository([_task(id: 'a', title: '第三章')]);
+    await _pumpApp(
+      tester,
+      repository,
+      size: const Size(500, 900),
+      materialStore: _FakeMaterialStore(),
+      filePicker: () async => PickedMaterialFile(
+        file: picked,
+        name: '第三讲.mp3',
+        kind: MaterialKind.audio,
+        temporary: true,
+      ),
+    );
+
+    await tester.tap(find.text('第三章'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('material-add')));
+    await tester.pumpAndSettle();
+
+    expect(repository.findById('a')!.materials.single.name, '第三讲.mp3');
+    expect(cacheDir.existsSync(), isFalse);
+  });
+
+  testWidgets('Android 选中的缓存副本导入失败后也会被清理', (tester) async {
+    final cacheDir = Directory.systemTemp.createTempSync('jixu-pick-');
+    addTearDown(() {
+      if (cacheDir.existsSync()) cacheDir.deleteSync(recursive: true);
+    });
+    final picked = File(p.join(cacheDir.path, '讲义.pdf'))
+      ..writeAsBytesSync([1, 2, 3]);
+    await _pumpApp(
+      tester,
+      MemoryTaskRepository([_task(id: 'a', title: '第三章')]),
+      size: const Size(500, 900),
+      materialStore: _FailingMaterialStore(),
+      filePicker: () async => PickedMaterialFile(
+        file: picked,
+        name: '讲义.pdf',
+        kind: MaterialKind.pdf,
+        temporary: true,
+      ),
+    );
+
+    await tester.tap(find.text('第三章'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('material-add')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('找不到这个文件'), findsOneWidget);
+    expect(cacheDir.existsSync(), isFalse);
   });
 
   testWidgets('任务很多时只构建屏幕附近的任务', (tester) async {

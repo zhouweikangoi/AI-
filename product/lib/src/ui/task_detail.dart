@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import '../data/material_picker.dart';
 import '../data/material_store.dart';
 import '../data/task_repository.dart';
 import '../domain/task.dart';
@@ -348,8 +349,9 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
   Future<void> _addMaterial() async {
     if (_importing) return;
     setState(() => _importing = true);
+    PickedMaterialFile? picked;
     try {
-      final picked = await ref.read(materialFilePickerProvider)();
+      picked = await ref.read(materialFilePickerProvider)();
       if (picked == null) return;
       final imported = await ref
           .read(materialStoreProvider)
@@ -378,6 +380,15 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
     } catch (_) {
       if (mounted) _showSnack('添加失败，请重试');
     } finally {
+      // 选中文件的缓存副本在导入结束后就没用了，成功或失败都清掉，避免缓存越堆越大。
+      final selected = picked;
+      if (selected != null && selected.temporary) {
+        try {
+          if (selected.file.parent.existsSync()) {
+            selected.file.parent.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      }
       if (mounted) setState(() => _importing = false);
     }
   }
